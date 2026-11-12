@@ -1,0 +1,7 @@
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winemetal.dll" at 00006FFFFED50000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\d3d11.dll" at 00006FFFFEEE0000: builtin
+D3D11CreateDevice=00000000
+GPU clear/copy/readback pixels=2048 errors=0
+Query ID3D11Device1=00000000
+Bridge CreateDeviceContextState=00000000 state=1
+exit=0
