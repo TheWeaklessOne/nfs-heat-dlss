@@ -5,6 +5,8 @@ pass and feeds NVIDIA DLSS the data that pass already has: jittered HDR colour, 
 jitter. That gives real DLAA instead of a post-process filter. An optional second mode runs DLSS 5 Neural Rendering
 on the tone-mapped picture before the HUD is composited, so the neural model never touches the HUD.
 
+Also on Nexus Mods: [Heat DLSS](https://www.nexusmods.com/needforspeedheat/mods/833).
+
 Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](#tested-on)).
 
 ## Screenshots
@@ -12,12 +14,16 @@ Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](
 Same frame, switched live with F10 (DLSS vs the game's TAA) and the NR toggle. 2560x1440, crops enlarged 2x.
 The HUD is identical in all three: it never goes through DLSS or the neural model.
 
+![Night in Palm City: towers and billboard](docs/img/heat-city-zoom1.png)
+![Night in Palm City: street lights and foliage](docs/img/heat-city-zoom2.png)
+![Night in Palm City: wet asphalt and the car](docs/img/heat-city-zoom3.png)
 ![Night, neon sign](docs/img/heat-night-zoom-sign.png)
 ![Night, chain-link fence and puddle](docs/img/heat-night-zoom-fence.png)
 ![Day, radio tower: TAA loses the antenna, DLAA keeps it](docs/img/heat-zoom-tower.png)
 ![Day, palms over the bay](docs/img/heat-zoom-palms.png)
 
-Full frames: night [TAA](docs/img/heat-night-taa.jpg) / [DLAA](docs/img/heat-night-dlaa.jpg) /
+Full frames: Palm City [TAA](docs/img/heat-city-taa.jpg) / [DLAA](docs/img/heat-city-dlaa.jpg) /
+[DLAA + NR](docs/img/heat-city-nr.jpg), garage at night [TAA](docs/img/heat-night-taa.jpg) / [DLAA](docs/img/heat-night-dlaa.jpg) /
 [DLAA + NR](docs/img/heat-night-nr.jpg), day [TAA](docs/img/heat-day-taa.jpg) / [DLAA](docs/img/heat-day-dlaa.jpg) /
 [DLAA + NR](docs/img/heat-day-nr.jpg).
 
