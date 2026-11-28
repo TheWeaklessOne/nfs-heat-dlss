@@ -7,6 +7,24 @@ on the tone-mapped picture before the HUD is composited, so the neural model nev
 
 Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](#tested-on)).
 
+## Screenshots
+
+Same frame, switched live with F10 (DLSS vs the game's TAA) and the NR toggle. 2560x1440, crops enlarged 2x.
+The HUD is identical in all three: it never goes through DLSS or the neural model.
+
+![Night, neon sign](docs/img/heat-night-zoom-sign.png)
+![Night, chain-link fence and puddle](docs/img/heat-night-zoom-fence.png)
+![Day, radio tower: TAA loses the antenna, DLAA keeps it](docs/img/heat-zoom-tower.png)
+![Day, palms over the bay](docs/img/heat-zoom-palms.png)
+
+Full frames: night [TAA](docs/img/heat-night-taa.jpg) / [DLAA](docs/img/heat-night-dlaa.jpg) /
+[DLAA + NR](docs/img/heat-night-nr.jpg), day [TAA](docs/img/heat-day-taa.jpg) / [DLAA](docs/img/heat-day-dlaa.jpg) /
+[DLAA + NR](docs/img/heat-day-nr.jpg).
+
+What to look for: DLAA resolves thin geometry the game's TAA blurs away (antenna, tower lattice, power lines, the
+fence mesh) and keeps foliage crisp. NR makes neon and lamps punchier and lifts night shadows; by day it slightly
+mutes the colour.
+
 ## Modes
 
 | Mode | What happens | Measured at 1440p |
