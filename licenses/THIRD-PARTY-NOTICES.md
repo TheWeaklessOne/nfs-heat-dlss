@@ -1,25 +1,22 @@
 # Third-party notices
 
-The compiled bridge contains MinHook; its complete BSD-style notices are in
-`MinHook.txt`. The release kit also contains the unmodified Ultimate ASI Loader
-binary; its MIT notice is in `Ultimate-ASI-Loader.txt`.
+The compiled bridge (`bin\*.asi`) contains MinHook; its notice is in `MinHook.txt`.
 
-Other runtimes are **not distributed by this repository/release**. They must be
-obtained separately and imported from an existing working installation under
-their respective terms:
+This repository and its release zip contain no other third-party binaries. `heat-dlss.ps1 install` downloads these
+files from their authors' GitHub releases, checks each one against the SHA-256 pinned in `manifest.json`, and copies
+them into the game folder:
 
-- OptiScaler: https://github.com/optiscaler/OptiScaler — GPL-3.0.
-- Intel XeSS/XeFG: https://github.com/intel/xess — Intel Simplified Software License.
-- AMD FidelityFX: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK —
-  file-specific licenses. Some SDK files have binary-only redistribution terms;
-  other named files are MIT. Consult the exact SDK version's license.
-- FSR4 shader performance overrides:
-  https://github.com/zgauthier2000/fsr4-shader-performance-overrides —
-  GPL-2.0-or-later scripts and accompanying AMD notices. The tested Navi12
-  upscaler is modified and unofficial; this release does not rehost that DLL.
+| File in the game folder | Project | License |
+|---|---|---|
+| `d3d11.dll` | [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) v10.0.5 by ThirteenAG | MIT (`Ultimate-ASI-Loader.txt`) |
+| `dxgi.dll`, `OptiScaler\`, `OptiScaler.ini` | [OptiScaler-DLSSNR-PreSR-Multipass](https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass) v0.8.93 (jlrouzies-fr), a fork of [wilsjo2's](https://github.com/wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass) and [Dagherbou's](https://github.com/Dagherbou/OptiScaler_DLSSNR) DLSS-NR builds of [OptiScaler](https://github.com/optiscaler/OptiScaler) | GPL-3.0; bundled Intel XeSS and AMD FidelityFX files under their own licenses (see `OptiScaler\` and the release zip) |
+| `nvngx_dlss.dll` | [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS) v310.9.16, unmodified and signed by NVIDIA | [NVIDIA RTX SDKs license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt) |
 
-NVIDIA NGX and Intel XeFG declarations are build-time dependencies supplied by
-the builder; their SDK headers are not vendored. No NVIDIA DLSS runtime, game
-shader bytecode, game executable or driver is distributed.
+`nvngx_dlssnr.dll` (DLSS 5 Neural Rendering) is neither shipped nor downloaded. The user supplies it.
 
-No dependency author or hardware vendor endorses this project.
+The NVIDIA NGX headers are a build-time dependency: `build.cmd` downloads them from NVIDIA/DLSS. They are not
+vendored here.
+
+No game files, game shader bytecode or drivers are distributed. The bridge recognises the game's shaders by hash only.
+
+None of these authors, NVIDIA or Electronic Arts endorse this project.

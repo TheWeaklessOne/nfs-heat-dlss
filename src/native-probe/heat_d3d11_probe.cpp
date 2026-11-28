@@ -39,9 +39,9 @@ namespace {
 HMODULE moduleHandle = nullptr;
 std::atomic<bool> stopping{false};
 std::atomic<bool> isReady{false};
-#ifdef HEAT_FG_GAME
 std::atomic<bool> backendStopRequested{false}, backendStopAcknowledged{false};
-#endif
+std::atomic<bool> g_showDlss{true};
+std::atomic<ID3D11Resource*> g_tonemapOut{nullptr}; std::atomic<int> g_traceLeft{0}; std::atomic<bool> g_traceStarted{false}; std::atomic<unsigned> g_finalByResource{0};
 std::atomic<unsigned> activeCallbacks{0}, candidateCount{0};
 std::atomic<unsigned long long> totalDrawCalls{0}, totalDispatchCalls{0};
 std::mutex logMutex, stopMutex;
@@ -68,7 +68,7 @@ constexpr ULONGLONG lifetimeMs = 120000;
 constexpr ULONGLONG lifetimeMs = 30000;
 #endif
 struct Hook { void* target = nullptr; void* original = nullptr; void* replacement = nullptr; };
-Hook hooks[8];
+Hook hooks[12];
 unsigned hookCount = 0;
 bool minHookInitialized = false;
 bool hooksDisabled = false;
@@ -532,6 +532,27 @@ void noteActualDraw(ID3D11DeviceContext* context) {
 #else
 #define NOTE_ACTUAL_DRAW(c) ((void)0)
 #endif
+using MapFn = HRESULT (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+HRESULT STDMETHODCALLTYPE onMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m) {
+    const HRESULT hr = reinterpret_cast<MapFn>(hooks[8].original)(c, r, sub, type, flags, m);
+    // Remember where the CPU writes the game's TAA constant buffer (ring of dynamic constants).
+    if (SUCCEEDED(hr) && m && r && r == HeatCbTap::target.load(std::memory_order_relaxed) && sub == 0) {
+        HeatCbTap::mapped.store(m->pData, std::memory_order_relaxed); ++HeatCbTap::maps;
+        { const unsigned i = HeatCbTap::ringPos.fetch_add(1); HeatCbTap::ring[i & 511] = {m->pData, c}; }
+        if (type == D3D11_MAP_WRITE_DISCARD) ++HeatCbTap::mapDiscard; else if (type == D3D11_MAP_WRITE_NO_OVERWRITE) ++HeatCbTap::mapNoOverwrite;
+    }
+    return hr;
+}
+using UpdateSubresourceFn = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
+void STDMETHODCALLTYPE onUpdateSubresource(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* data, UINT rp, UINT dp) {
+    if (r && r == HeatCbTap::target.load(std::memory_order_relaxed)) ++HeatCbTap::updates;
+    reinterpret_cast<UpdateSubresourceFn>(hooks[9].original)(c, r, sub, box, data, rp, dp);
+}
+using CopySubresourceRegionFn = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, UINT, UINT, UINT, ID3D11Resource*, UINT, const D3D11_BOX*);
+void STDMETHODCALLTYPE onCopySubresourceRegion(ID3D11DeviceContext* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* box) {
+    if (d && d == HeatCbTap::target.load(std::memory_order_relaxed)) { ++HeatCbTap::copies; HeatCbTap::copySrc.store(s); }
+    reinterpret_cast<CopySubresourceRegionFn>(hooks[10].original)(c, d, ds, x, y, z, s, ss, box);
+}
 using DrawFn = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 using DrawIndexedFn = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT);
 using DrawInstancedFn = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
@@ -543,15 +564,42 @@ void STDMETHODCALLTYPE onDraw(ID3D11DeviceContext* c, UINT n, UINT first) {
     NOTE_ACTUAL_DRAW(c);
     if (n <= 6) snapshot(c, "Draw", false, n, first, 0);
 #ifdef HEAT_FINAL_SR
-    if(n==3&&testArmed.load()&&!insideProbe&&!stopping.load()&&!backendStopRequested.load()&&!HeatShadow::instance().failed&&HeatFinal::instance().pending){
-        ComPtr<ID3D11PixelShader> ps;c->PSGetShader(&ps,nullptr,nullptr);bool target=false;
-        {std::lock_guard<std::mutex> lock(shaderMutex);auto i=shaderHashes.find(ps.Get());target=i!=shaderHashes.end()&&(i->second==targetFinalHash||i->second==targetFinalNativeHash);}
+    if(n<=6&&testArmed.load()&&!insideProbe&&!stopping.load()&&!backendStopRequested.load()&&!HeatShadow::instance().failed&&HeatFinal::instance().pending){
+        ComPtr<ID3D11PixelShader> ps;c->PSGetShader(&ps,nullptr,nullptr);bool target=false,tonemap=false;
+        {std::lock_guard<std::mutex> lock(shaderMutex);auto i=shaderHashes.find(ps.Get());
+         target=i!=shaderHashes.end()&&(i->second==targetFinalHash||i->second==targetFinalNativeHash);
+         tonemap=i!=shaderHashes.end()&&i->second==targetTonemapHash;}
+        if(tonemap){ // remember the tonemap output: the final pass is the full-size draw that samples it
+            ComPtr<ID3D11RenderTargetView> rt;c->OMGetRenderTargets(1,&rt,nullptr);
+            if(rt){ComPtr<ID3D11Resource> r;rt->GetResource(&r);g_tonemapOut.store(r.Get());}
+            // draw the game's tonemap first, then replace its result with DLSS(+NR) of it
+            insideProbe=true;
+            reinterpret_cast<DrawFn>(hooks[0].original)(c,n,first);
+            try{ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"TM context1");
+                auto res=HeatFinal::instance().afterTonemap(c1.Get(),directory);if(!res.empty()&&res!="SKIP")writeLog(res);}
+            catch(const std::exception& e){HeatShadow::instance().failed=true;writeLog(std::string("TONEMAP_DLSS_FAIL ")+e.what());}
+            insideProbe=false;return;}
+        if(g_traceStarted.load()&&g_traceLeft.load()>0){
+            // one-shot trace of the passes between tonemap and present (to find the final copy pass)
+            g_traceLeft.fetch_sub(1);std::ostringstream o;o<<"TRACE draw n="<<n;
+            ComPtr<ID3D11RenderTargetView> rt;c->OMGetRenderTargets(1,&rt,nullptr);
+            if(rt){ComPtr<ID3D11Resource> r;rt->GetResource(&r);ComPtr<ID3D11Texture2D> t;D3D11_TEXTURE2D_DESC d{};if(SUCCEEDED(r.As(&t)))t->GetDesc(&d);
+                o<<" RT="<<d.Width<<"x"<<d.Height<<"/"<<d.Format<<" res="<<r.Get();}
+            ID3D11ShaderResourceView* sv[4]{};c->PSGetShaderResources(0,4,sv);
+            for(int k=0;k<4;++k){if(!sv[k])continue;ComPtr<ID3D11Resource> r;sv[k]->GetResource(&r);ComPtr<ID3D11Texture2D> t;D3D11_TEXTURE2D_DESC d{};
+                if(SUCCEEDED(r.As(&t)))t->GetDesc(&d);o<<" t"<<k<<"="<<d.Width<<"x"<<d.Height<<"/"<<d.Format<<(r.Get()==g_tonemapOut.load()?"(TONEMAP)":"")<<" res="<<r.Get();sv[k]->Release();}
+            o<<" ps="<<ps.Get()<<(tonemap?" [TONEMAP-HASH]":"")<<(target?" [FINAL-HASH]":"");writeLog(o.str());}
+        if(!target&&g_tonemapOut.load()){ // shader hash may differ (Frosty post-FX mods): match by data flow
+            ComPtr<ID3D11ShaderResourceView> in;c->PSGetShaderResources(0,1,&in);
+            if(in){ComPtr<ID3D11Resource> r;in->GetResource(&r);
+                if(r.Get()==g_tonemapOut.load()){target=true;if(g_finalByResource.fetch_add(1)==0)writeLog("FINAL_PASS matched by tonemap resource (hash differs from upstream)");}}}
         if(target){insideProbe=true;bool drawn=false;
             try{ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"SR context1");
-                auto runtime=(std::filesystem::path(directory).parent_path().parent_path()/L"backend-probe"/L"fg-runtime").wstring();
-                auto result=HeatFinal::instance().compose(c1.Get(),runtime,[&](){reinterpret_cast<DrawFn>(hooks[0].original)(c,n,first);drawn=true;});
-                if(!result.empty())writeLog(result);
+                auto result=HeatFinal::instance().compose(c1.Get(),directory,[&](){reinterpret_cast<DrawFn>(hooks[0].original)(c,n,first);drawn=true;});
+                if(!result.empty()&&result!="SKIP")writeLog(result);
+#ifdef HEAT_FG_GAME
                 if(HeatShadow::instance().frames%30==0)writeLog(ObserveXeFG::query());
+#endif
             }catch(const std::exception& e){HeatShadow::instance().failed=true;writeLog(std::string("FINAL_SR_FAIL ")+e.what());}
             insideProbe=false;if(drawn)return;
         }
@@ -573,6 +621,14 @@ void STDMETHODCALLTYPE onDraw(ID3D11DeviceContext* c, UINT n, UINT first) {
 }
 void STDMETHODCALLTYPE onDrawIndexed(ID3D11DeviceContext* c, UINT n, UINT first, INT base) {
     CallbackGuard guard; ++totalDrawCalls;
+#ifdef HEAT_FINAL_SR
+    if(n<=6&&g_traceStarted.load()&&g_traceLeft.load()>0&&!insideProbe){g_traceLeft.fetch_sub(1);
+        ComPtr<ID3D11RenderTargetView> rt;c->OMGetRenderTargets(1,&rt,nullptr);std::ostringstream o;o<<"TRACE drawIndexed n="<<n;
+        if(rt){ComPtr<ID3D11Resource> r;rt->GetResource(&r);ComPtr<ID3D11Texture2D> t;D3D11_TEXTURE2D_DESC d{};if(SUCCEEDED(r.As(&t)))t->GetDesc(&d);o<<" RT="<<d.Width<<"x"<<d.Height<<"/"<<d.Format<<" res="<<r.Get();}
+        ID3D11ShaderResourceView* sv[2]{};c->PSGetShaderResources(0,2,sv);
+        for(int k=0;k<2;++k){if(!sv[k])continue;ComPtr<ID3D11Resource> r;sv[k]->GetResource(&r);o<<" t"<<k<<"res="<<r.Get();sv[k]->Release();}
+        writeLog(o.str());}
+#endif
     NOTE_ACTUAL_DRAW(c);
     if (n <= 6) snapshot(c, "DrawIndexed", false, n, first, unsigned(base));
     reinterpret_cast<DrawIndexedFn>(hooks[1].original)(c, n, first, base);
@@ -654,9 +710,9 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
 #endif
 #ifdef HEAT_FINAL_SR
                 ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"SR capture context1");
-                HeatFinal::instance().capture(c1.Get());displayThisPass=true;
+                if(g_showDlss.load()){HeatFinal::instance().capture(c1.Get());displayThisPass=true;}
 #else
-                auto result=backend.run(c,(std::filesystem::path(directory).parent_path().parent_path()/L"backend-probe"/runtimeName).wstring());if(!result.empty())writeLog(result);displayThisPass=true;
+                (void)runtimeName;auto result=backend.run(c,directory);if(!result.empty())writeLog(result);displayThisPass=true;
 #endif
             }
             catch(const std::exception& e){backend.failed=true;writeLog(std::string("SHADOW_FAIL ")+e.what());}
@@ -670,12 +726,21 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
 #endif
     reinterpret_cast<DispatchFn>(hooks[4].original)(c, x, y, z);
 #ifdef HEAT_DISPLAY_TEST
-    if(displayThisPass&&!insideProbe){insideProbe=true;
+    // A/B: F10 toggles DLSS output vs the game's own TAA (DLSS keeps running so its history stays warm);
+    // a file "HeatDlssBridge.off" beside the ASI does the same for scripted captures (polled every 30 passes).
+    static bool f10Down=false; static unsigned pollCounter=0; bool showDlss=g_showDlss.load();
+    { const bool down=(GetAsyncKeyState(VK_F10)&0x8000)!=0;
+      if(down&&!f10Down){DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);if(pid==GetCurrentProcessId()){showDlss=!showDlss;writeLog(std::string("AB_TOGGLE F10 showDlss=")+(showDlss?"1":"0"));}}
+      f10Down=down;
+      if(displayThisPass&&(pollCounter++%30)==0){static bool lastFile=false;const bool off=GetFileAttributesW((directory+L"HeatDlssBridge.off").c_str())!=INVALID_FILE_ATTRIBUTES;
+        if(off!=lastFile){lastFile=off;showDlss=!off;writeLog(std::string("AB_TOGGLE file showDlss=")+(showDlss?"1":"0"));}}
+      g_showDlss.store(showDlss); }
+    if(displayThisPass&&showDlss&&!insideProbe){insideProbe=true;
         try{
 #ifdef HEAT_FINAL_SR
             ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"SR raw context1");HeatFinal::instance().rawAfterTaa(c1.Get());
 #else
-            if(backend.display(c)&&(backend.replacements==1||backend.replacements%30==0))writeLog("DISPLAY_REPLACED count="+std::to_string(backend.replacements)+" originalTaaHistoryPreserved=1");
+            if(backend.display(c)&&(backend.replacements==1||backend.replacements%600==0))writeLog("DISPLAY_REPLACED count="+std::to_string(backend.replacements)+" "+HeatShadow::lastDisplayDiag());
 #endif
         }
         catch(const std::exception& e){backend.failed=true;writeLog(std::string("DISPLAY_FAIL ")+e.what());}
@@ -816,6 +881,14 @@ DWORD initializeProbe() {
     // ID3D11Device: CreateVertexShader is slot12, before GS/GS-with-SO/PS.
     hooks[7] = {deviceVtable[12], nullptr, reinterpret_cast<void*>(&onCreateVertexShader)};
     hookCount = 8;
+#endif
+#ifdef HEAT_CB_TAP
+    hooks[8] = {vtable[14], nullptr, reinterpret_cast<void*>(&onMap)};
+    hooks[9] = {vtable[48], nullptr, reinterpret_cast<void*>(&onUpdateSubresource)};
+    hooks[10] = {vtable[46], nullptr, reinterpret_cast<void*>(&onCopySubresourceRegion)};
+    for (unsigned i = 8; i != 11; ++i) { hookCount = i + 1;
+        if (MH_CreateHook(hooks[i].target,hooks[i].replacement,&hooks[i].original)!=MH_OK ||
+            MH_QueueEnableHook(hooks[i].target)!=MH_OK) { writeLog("ERROR: CB tap hook install failed"); stopAndRestore(); return 2; } }
     if (MH_CreateHook(hooks[7].target,hooks[7].replacement,&hooks[7].original)!=MH_OK ||
         MH_QueueEnableHook(hooks[7].target)!=MH_OK) {
         writeLog("ERROR: vertex shader hook install failed"); stopAndRestore(); return 2;

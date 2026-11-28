@@ -10,10 +10,12 @@ struct Bridge {
     ComPtr<ID3D11Texture2D> depth,motion;
     ComPtr<ID3D11ShaderResourceView> depthSrv,motionSrv,rawColor;
     ComPtr<ID3D11Buffer> taaConstants,finalReadback,finalConstants;
-    ComPtr<ID3D11ComputeShader> rawCopy;
+    ComPtr<ID3D11ComputeShader> rawCopy,rawCopy4;
     UINT width=0,height=0;
     bool pending=false;
-    unsigned captures=0,composites=0;
+    unsigned captures=0,composites=0,skipped=0,tonemapPasses=0;
+    ComPtr<ID3D11Resource> tmRes; ComPtr<ID3D11ShaderResourceView> tmSrv; ComPtr<ID3D11Texture2D> tmOut; ComPtr<ID3D11UnorderedAccessView> tmOutUav;
+    ComPtr<ID3D11ComputeShader> toUnorm;
     static D3D11_TEXTURE2D_DESC describe(ID3D11View* view) {
         if(!view)throw std::runtime_error("SR missing view");
         ComPtr<ID3D11Resource> r;ComPtr<ID3D11Texture2D> t;view->GetResource(&r);
@@ -34,8 +36,8 @@ struct Bridge {
         pending=false;ComPtr<ID3D11ShaderResourceView> ds,mv,color;
         c->CSGetShaderResources(0,1,&ds);c->CSGetShaderResources(1,1,&mv);c->CSGetShaderResources(3,1,&color);
         auto cd=describe(color.Get());
-        if(cd.Format!=DXGI_FORMAT_R11G11B10_FLOAT||cd.Width<64||cd.Height<64||cd.Width>4096||cd.Height>4096)
-            throw std::runtime_error("SR unrecognized main color");
+        if((cd.Format!=DXGI_FORMAT_R11G11B10_FLOAT&&cd.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT&&cd.Format!=DXGI_FORMAT_R16G16B16A16_TYPELESS)||cd.Width<64||cd.Height<64||cd.Width>4096||cd.Height>4096)
+            throw std::runtime_error("SR unrecognized main color fmt="+std::to_string(cd.Format)+" "+std::to_string(cd.Width)+"x"+std::to_string(cd.Height));
         if(!device){c->GetDevice(&device);width=cd.Width;height=cd.Height;
             D3D11_BUFFER_DESC bd{};bd.ByteWidth=512;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             check(device->CreateBuffer(&bd,nullptr,&taaConstants),"SR TAA constants");
@@ -46,6 +48,10 @@ struct Bridge {
                 [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){uint w,h;outputColor.GetDimensions(w,h);if(p.x<w&&p.y<h)outputColor[p.xy]=inputColor.Load(int3(p.xy,0));})";
             ComPtr<ID3DBlob> blob,error;check(D3DCompile(code,strlen(code),"HeatRawTAA",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"SR raw shader compile");
             check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&rawCopy),"SR raw shader");
+            const char* code4=R"(Texture2D<float4> inputColor:register(t0);RWTexture2D<float4> outputColor:register(u0);
+                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){uint w,h;outputColor.GetDimensions(w,h);if(p.x<w&&p.y<h)outputColor[p.xy]=inputColor.Load(int3(p.xy,0));})";
+            blob.Reset();error.Reset();check(D3DCompile(code4,strlen(code4),"HeatRawTAA4",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"SR raw4 shader compile");
+            check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&rawCopy4),"SR raw4 shader");
         }
         if(cd.Width!=width||cd.Height!=height)throw std::runtime_error("SR render size changed");
         ComPtr<ID3D11Buffer> cb;UINT first=0,count=0;c->CSGetConstantBuffers1(0,1,&cb,&first,&count);
@@ -58,24 +64,73 @@ struct Bridge {
     void rawAfterTaa(ID3D11DeviceContext1* c) {
         if(!pending)return;
         ComPtr<ID3D11UnorderedAccessView> target,history;c->CSGetUnorderedAccessViews(2,1,&target);c->CSGetUnorderedAccessViews(3,1,&history);
-        auto td=describe(target.Get());if(td.Width!=width||td.Height!=height||td.Format!=DXGI_FORMAT_R11G11B10_FLOAT)throw std::runtime_error("SR raw output mismatch");
+        auto td=describe(target.Get());D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};target->GetDesc(&ud);
+        const bool r11=ud.Format==DXGI_FORMAT_R11G11B10_FLOAT,f16=ud.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if(td.Width!=width||td.Height!=height||(!r11&&!f16))throw std::runtime_error("SR raw output mismatch fmt="+std::to_string(ud.Format));
         ComPtr<ID3D11Resource> tr,hr;target->GetResource(&tr);if(history)history->GetResource(&hr);
         if(tr.Get()==hr.Get())throw std::runtime_error("SR refusing to alter TAA history");
         HeatBridge::ComputeBindings guard(c);HeatShadow::clearBackendBindings(c);
-        c->CSSetShader(rawCopy.Get(),nullptr,0);c->CSSetShaderResources(0,1,rawColor.GetAddressOf());
+        c->CSSetShader(r11?rawCopy.Get():rawCopy4.Get(),nullptr,0);c->CSSetShaderResources(0,1,rawColor.GetAddressOf());
         c->CSSetUnorderedAccessViews(0,1,target.GetAddressOf(),nullptr);c->Dispatch((width+7)/8,(height+7)/8,1);
+    }
+    // Run DLSS (+ OptiScaler NR) on the tone-mapped, colour-graded scene right after the game's tonemap draw and write
+    // the result back into the tonemap target. Heat draws the UI into a separate target and composites it later,
+    // so the HUD never passes through the model.
+    std::string afterTonemap(ID3D11DeviceContext1* c,const std::wstring& runtime){
+        if(!pending)return {};
+        ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;c->OMGetRenderTargets(1,&rtv,&dsv);
+        if(!rtv)return {};
+        ComPtr<ID3D11Resource> r;rtv->GetResource(&r);ComPtr<ID3D11Texture2D> t;check(r.As(&t),"tonemap target");
+        D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);
+        if(d.Width!=width||d.Height!=height||d.ArraySize!=1||d.SampleDesc.Count!=1)return "SKIP";
+        if(d.Format!=DXGI_FORMAT_R10G10B10A2_TYPELESS&&d.Format!=DXGI_FORMAT_R10G10B10A2_UNORM)throw std::runtime_error("tonemap target fmt="+std::to_string(d.Format));
+        pending=false;
+        if(tmRes.Get()!=r.Get()){
+            tmRes=r;tmSrv.Reset();tmOut.Reset();tmOutUav.Reset();
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_R10G10B10A2_UNORM;sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;sd.Texture2D.MipLevels=1;
+            check(device->CreateShaderResourceView(r.Get(),&sd,&tmSrv),"tonemap SRV");
+            D3D11_TEXTURE2D_DESC od=d;od.Format=DXGI_FORMAT_R10G10B10A2_TYPELESS;od.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;od.MiscFlags=0;od.CPUAccessFlags=0;od.Usage=D3D11_USAGE_DEFAULT;od.MipLevels=1;
+            check(device->CreateTexture2D(&od,nullptr,&tmOut),"tonemap out");
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_R10G10B10A2_UNORM;ud.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2D;
+            check(device->CreateUnorderedAccessView(tmOut.Get(),&ud,&tmOutUav),"tonemap out UAV");
+            if(!toUnorm){const char* code=R"(Texture2D<float4> dl:register(t0);Texture2D<float4> orig:register(t1);RWTexture2D<unorm float4> o:register(u0);
+                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){uint w,h;o.GetDimensions(w,h);if(p.x<w&&p.y<h)o[p.xy]=float4(saturate(dl.Load(int3(p.xy,0)).rgb),orig.Load(int3(p.xy,0)).a);})";
+                ComPtr<ID3DBlob> blob,error;check(D3DCompile(code,strlen(code),"HeatToUnorm",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"to-unorm compile");
+                check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&toUnorm),"to-unorm shader");}
+        }
+        auto& b=HeatShadow::instance();std::string result;
+        ID3D11RenderTargetView* rts[8]{};ID3D11DepthStencilView* ds=nullptr;c->OMGetRenderTargets(8,rts,&ds);c->OMSetRenderTargets(0,nullptr,nullptr);
+        {
+            HeatBridge::ComputeBindings saved(c);HeatShadow::clearBackendBindings(c);
+            c->CSSetShaderResources(0,1,depthSrv.GetAddressOf());c->CSSetShaderResources(1,1,motionSrv.GetAddressOf());
+            c->CSSetShaderResources(3,1,tmSrv.GetAddressOf());UINT zero=0,count=32;
+            c->CSSetConstantBuffers1(0,1,taaConstants.GetAddressOf(),&zero,&count);
+            result=b.run(c,runtime,width,height,true);
+            HeatShadow::clearBackendBindings(c);
+            ID3D11ShaderResourceView* in[2]={b.outputSrv.Get(),tmSrv.Get()};
+            c->CSSetShader(toUnorm.Get(),nullptr,0);c->CSSetShaderResources(0,2,in);c->CSSetUnorderedAccessViews(0,1,tmOutUav.GetAddressOf(),nullptr);
+            c->Dispatch((width+7)/8,(height+7)/8,1);
+            HeatShadow::clearBackendBindings(c);
+        }
+        c->CopyResource(r.Get(),tmOut.Get());
+        c->OMSetRenderTargets(8,rts,ds);for(auto* x:rts)if(x)x->Release();if(ds)ds->Release();
+        ++tonemapPasses;
+        if(tonemapPasses==1||tonemapPasses%600==0)result+=" TONEMAP_DLSS count="+std::to_string(tonemapPasses)+" "+std::to_string(width)+"x"+std::to_string(height)+" uiUntouched=1";
+        return result;
     }
     // Caller invokes the original final draw while this restores PS state via RAII.
     template<class Draw> std::string compose(ID3D11DeviceContext1* c,const std::wstring& runtime,Draw draw) {
         if(!pending)return {};
-        pending=false;
         ComPtr<ID3D11ShaderResourceView> input;c->PSGetShaderResources(0,1,&input);
         ComPtr<ID3D11RenderTargetView> target;c->OMGetRenderTargets(1,&target,nullptr);
         auto id=describe(input.Get()),od=describe(target.Get());
-        if(id.Width!=width||id.Height!=height||od.Width<width||od.Height<height||od.Width>4096||od.Height>4096)
-            throw std::runtime_error("SR composition dimensions mismatch");
+        if(id.Width!=width||id.Height!=height||od.Width<width||od.Height<height||od.Width>4096||od.Height>4096){
+            ++skipped; if(skipped<=5||skipped%600==0) return "FINAL_SKIP dims input="+std::to_string(id.Width)+"x"+std::to_string(id.Height)+" fmt="+std::to_string(id.Format)
+                +" target="+std::to_string(od.Width)+"x"+std::to_string(od.Height)+" taa="+std::to_string(width)+"x"+std::to_string(height)+" n="+std::to_string(skipped);
+            return "SKIP"; }   // e.g. the same shader's half-res copy for bloom: keep waiting for the full-size pass
+        pending=false;
         D3D11_SHADER_RESOURCE_VIEW_DESC inputView{};input->GetDesc(&inputView);
-        if(inputView.Format!=DXGI_FORMAT_R10G10B10A2_UNORM)throw std::runtime_error("SR requires captured linear LDR tonemap format");
+        if(inputView.Format!=DXGI_FORMAT_R10G10B10A2_UNORM)throw std::runtime_error("SR requires captured linear LDR tonemap format, got "+std::to_string(inputView.Format));
         auto& b=HeatShadow::instance();std::string result;
         {
             HeatBridge::ComputeBindings saved(c);HeatShadow::clearBackendBindings(c);

@@ -11,6 +11,10 @@
 #include "../state-guard-test/HeatContextStateGuard.h"
 #include "HeatProjection.h"
 
+#include <atomic>
+namespace HeatCbTap { inline std::atomic<ID3D11Resource*> target{nullptr}; inline std::atomic<void*> mapped{nullptr};
+ struct Rec{void* p;void* ctx;}; inline Rec ring[512]{}; inline std::atomic<unsigned> ringPos{0};
+ inline std::atomic<unsigned> maps{0},mapDiscard{0},mapNoOverwrite{0},updates{0},copies{0}; inline std::atomic<ID3D11Resource*> copySrc{nullptr}; }
 namespace HeatShadow {
 using Microsoft::WRL::ComPtr;
 // Serialize the complete capture/evaluation/restore transaction with all
@@ -55,6 +59,7 @@ inline float half(unsigned short h) {
     if(e==31) return f?NAN:s*INFINITY;
     return s*std::ldexp(e?1.0f+float(f)/1024:float(f),e?e-15:-24);
 }
+inline std::string& lastDisplayDiag(){static std::string d;return d;}
 struct Surface {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11UnorderedAccessView> uav;
@@ -63,7 +68,8 @@ struct Backend {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11ComputeShader> convert;
-    ComPtr<ID3D11ComputeShader> copyBack;
+    ComPtr<ID3D11ComputeShader> copyBack,copyBack4;
+    int displaySlot=-1;
     ComPtr<ID3D11ShaderResourceView> outputSrv;
     ComPtr<ID3D11Buffer> cbReadback;
     Surface depth,motion,color,output;
@@ -80,6 +86,16 @@ struct Backend {
     ULONGLONG firstTarget=0;
     float accumulatedExposure=1.0f;
     unsigned replacements=0;
+    unsigned restoreMismatches=0;
+    ComPtr<ID3D11Buffer> ring[4];bool ringReady=false,haveK=false,forceStall=false;unsigned passIndex=0;
+    unsigned long long kNow=0,kAt[4]{};bool predictedAt[4]{};
+    unsigned verifiedPredictions=0,failedPredictions=0,stillDrawing=0,stalledReads=0;
+    static double halton(unsigned long long i,unsigned b){double f=1,r=0;while(i){f/=b;r+=f*double(i%b);i/=b;}return r;}
+    static float jx(unsigned long long k){return float(0.5-halton(k,2));}
+    static float jy(unsigned long long k){double y=halton(k,3)+1.0/6.0;y-=std::floor(y);return float(y-0.5);}
+    std::string tapDiag; float lastJx=9,lastJy=9; unsigned lastScan=0; void* lastCtx=nullptr;
+    bool cpuTapOk=true; unsigned tapMismatch=0,tapVerified=0,tapFrames=0;
+    static bool safeCopy(void* dst,const void* src,size_t n){__try{memcpy(dst,src,n);return true;}__except(1){return false;}}
 
     std::string dump(ID3D11DeviceContext1* c,ID3D11Texture2D* tex,const std::wstring& path) {
         D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -141,11 +157,16 @@ Texture2D<float4> inputColor:register(t0);RWTexture2D<float3> outputColor:regist
 if(id.x<w&&id.y<h)outputColor[id.xy]=inputColor.Load(int3(id.xy,0)).rgb;})";
         blob.Reset();error.Reset();check(D3DCompile(copySource,strlen(copySource),"HeatCopyBack",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"compile copyback");
         check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&copyBack),"create copyback");
+        const char* copySource4=R"(
+Texture2D<float4> inputColor:register(t0);RWTexture2D<float4> outputColor:register(u0);
+[numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){uint w,h;outputColor.GetDimensions(w,h);
+if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1);})";
+        blob.Reset();error.Reset();check(D3DCompile(copySource4,strlen(copySource4),"HeatCopyBack4",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"compile copyback4");
+        check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&copyBack4),"create copyback4");
 #endif
-        std::filesystem::path backendPath=std::filesystem::path(runtime)/L"dxgi.dll";
-#ifdef HEAT_FG_GAME
-        wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);backendPath=std::filesystem::path(exe).parent_path()/L"dxgi.dll";
-#endif
+        // DLSS build: the NGX provider is OptiScaler(-NR), loaded by the game as its dxgi.dll proxy.
+        wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);
+        std::filesystem::path backendPath=std::filesystem::path(exe).parent_path()/L"dxgi.dll";
         HMODULE m=LoadLibraryExW(backendPath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
         if(!m)throw std::runtime_error("load verified backend");
         auto init=get<decltype(&NVSDK_NGX_D3D11_Init)>(m,"NVSDK_NGX_D3D11_Init");
@@ -206,13 +227,53 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=inputColor.Load(int3(id.xy,0)).rgb;})";
             check(device->CreateBuffer(&rd,nullptr,&cbReadback),"CB readback");}
         D3D11_BOX box{};box.left=first*16;box.right=box.left+512;box.bottom=box.back=1;
         c->CopySubresourceRegion(cbReadback.Get(),0,0,0,0,beforeCB.Get(),0,&box);
-        D3D11_MAPPED_SUBRESOURCE mapped{};check(c->Map(cbReadback.Get(),0,D3D11_MAP_READ,0,&mapped),"map TAA constants");
-        float v[128]{};memcpy(v,mapped.pData,sizeof(v));c->Unmap(cbReadback.Get(),0);
+        // Constants without a GPU stall. The game's jitter is exactly X=0.5-H2(k), Y=frac(H3(k)+1/6)-0.5 with k
+        // advancing once per frame. Copy CB0 into a 4-deep staging ring and read the copy made 3 passes ago
+        // (D3D11_MAP_FLAG_DO_NOT_WAIT); recover k from that jitter, predict the current one, and verify every
+        // prediction when its own constants arrive. Unverified or unknown state falls back to the stalling read.
+        float v[128]{};bool predicted=false;
+        if(!ringReady){D3D11_BUFFER_DESC rd{};rd.ByteWidth=512;rd.Usage=D3D11_USAGE_STAGING;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            for(auto& r:ring)check(device->CreateBuffer(&rd,nullptr,&r),"CB ring");ringReady=true;}
+        const unsigned slot=passIndex&3;
+        c->CopySubresourceRegion(ring[slot].Get(),0,0,0,0,beforeCB.Get(),0,&box);
+        if(passIndex>=3&&!forceStall){
+            const unsigned old=(passIndex-3)&3;D3D11_MAPPED_SUBRESOURCE dm{};
+            if(SUCCEEDED(c->Map(ring[old].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&dm))){
+                float d[128];memcpy(d,dm.pData,sizeof(d));c->Unmap(ring[old].Get(),0);
+                unsigned dw=0,dh=0;memcpy(&dw,d,4);memcpy(&dh,d+1,4);
+                if(dw==width&&dh==height){
+                    try{auto pd=HeatProjection::decode(d,width,height);
+                        // verify the prediction we made for that pass, then lock k
+                        const unsigned long long want=haveK?kAt[old]:0;
+                        bool ok=haveK&&predictedAt[old]&&std::abs(jx(want)-pd.jitterX)<2e-3f&&std::abs(jy(want)-pd.jitterY)<2e-3f;
+                        if(ok)++verifiedPredictions; else if(predictedAt[old])++failedPredictions;
+                        unsigned long long k=0;bool found=false;
+                        if(haveK&&std::abs(jx(kAt[old])-pd.jitterX)<2e-3f&&std::abs(jy(kAt[old])-pd.jitterY)<2e-3f){k=kAt[old];found=true;}
+                        else for(unsigned long long t=0;t<(1ull<<20)&&!found;++t)if(std::abs(jx(t)-pd.jitterX)<1e-3f&&std::abs(jy(t)-pd.jitterY)<1e-3f){k=t;found=true;}
+                        if(found){kNow=k+3;haveK=true;memcpy(v,d,sizeof(v));predicted=true;}else haveK=false;
+                    }catch(...){haveK=false;}
+                }
+            } else ++stillDrawing;
+        }
+        predictedAt[slot]=predicted;kAt[slot]=kNow;
+        if(!predicted){
+            D3D11_MAPPED_SUBRESOURCE mapped{};check(c->Map(cbReadback.Get(),0,D3D11_MAP_READ,0,&mapped),"map TAA constants");
+            memcpy(v,mapped.pData,sizeof(v));c->Unmap(cbReadback.Get(),0);++stalledReads;
+            try{auto pc=HeatProjection::decode(v,width,height);
+                // seed k from the current frame so the next passes can predict
+                unsigned long long k=0;bool found=false;
+                for(unsigned long long t=haveK?kNow:0;t<(1ull<<20)&&!found;++t)if(std::abs(jx(t)-pc.jitterX)<1e-3f&&std::abs(jy(t)-pc.jitterY)<1e-3f){k=t;found=true;}
+                if(found){kNow=k;haveK=true;kAt[slot]=k;predictedAt[slot]=true;}
+            }catch(...){}
+        }
+        ++passIndex;
+        const float predJx=jx(kNow),predJy=jy(kNow);
         unsigned actualW=0,actualH=0;memcpy(&actualW,v,4);memcpy(&actualH,v+1,4);
         if(actualW!=width||actualH!=height)
             throw std::runtime_error("unrecognized TAA projection layout");
         const auto projection=HeatProjection::decode(v,width,height);
         jitterX=projection.jitterX;jitterY=projection.jitterY;verticalFov=projection.verticalFov;
+        if(predicted){jitterX=predJx;jitterY=predJy;}
         nearPlane=projection.nearPlane;farPlane=projection.farPlane;
         frameMs=std::clamp(v[90]*1000,1.0f,200.0f);
         reset=(frames==0||v[95]>.5f)?1:0;
@@ -263,10 +324,12 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=inputColor.Load(int3(id.xy,0)).rgb;})";
             // before aborting this experimental backend. Never run the original
             // dispatch with known-corrupted bindings.
             c->CSSetShader(before.Get(),nullptr,0);c->CSSetConstantBuffers1(0,1,beforeCB.GetAddressOf(),&first,&count);
-            throw std::runtime_error(detail.str());
+            if(++restoreMismatches>20)throw std::runtime_error(detail.str());
+            ++frames;return "RESTORE_MISMATCH_RECOVERED n="+std::to_string(restoreMismatches)+" "+detail.str();
         }
 #ifdef HEAT_DISPLAY_TEST
-        if(frames>=3&&frames!=119){++frames;return frames%30==0?"DISPLAY_EVALUATE frame="+std::to_string(frames)+" jitter="+std::to_string(jitterX)+","+std::to_string(jitterY):std::string();}
+        if(false){++frames;char b[96];snprintf(b,sizeof b,"JIT %u %.6f %.6f r%d",frames,jitterX,jitterY,reset);return b;}
+        if(frames>=3&&frames!=119){++frames;return frames%30==0?"DISPLAY_EVALUATE pred_ok="+std::to_string(verifiedPredictions)+" pred_fail="+std::to_string(failedPredictions)+" stalls="+std::to_string(stalledReads)+" busy="+std::to_string(stillDrawing)+" k="+std::to_string(kNow)+" frame="+std::to_string(frames)+" jitter="+std::to_string(jitterX)+","+std::to_string(jitterY):std::string();}
 #endif
         D3D11_TEXTURE2D_DESC d{};output.texture->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> staging;check(device->CreateTexture2D(&d,nullptr,&staging),"staging output");
@@ -297,14 +360,27 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=inputColor.Load(int3(id.xy,0)).rgb;})";
 #ifdef HEAT_DISPLAY_TEST
         if(failed||!feature||frames<3)return false;
         ComPtr<ID3D11DeviceContext1> c;check(context->QueryInterface(IID_PPV_ARGS(&c)),"display context1");
-        ComPtr<ID3D11UnorderedAccessView> target,history;c->CSGetUnorderedAccessViews(2,1,&target);c->CSGetUnorderedAccessViews(3,1,&history);
-        if(!target)throw std::runtime_error("display output missing");
-        ComPtr<ID3D11Resource> r,hr;target->GetResource(&r);if(history)history->GetResource(&hr);
-        if(r.Get()==hr.Get())throw std::runtime_error("refuse to overwrite TAA history");
-        ComPtr<ID3D11Texture2D> t;check(r.As(&t),"display texture");D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);
-        if(d.Width!=width||d.Height!=height||d.Format!=DXGI_FORMAT_R11G11B10_FLOAT)throw std::runtime_error("display format/size mismatch");
-        HeatBridge::ContextStateGuard guard(c.Get(),isolated.Get());clearBackendBindings(c.Get());c->CSSetShader(copyBack.Get(),nullptr,0);
-        c->CSSetShaderResources(0,1,outputSrv.GetAddressOf());c->CSSetUnorderedAccessViews(0,1,target.GetAddressOf(),nullptr);
+        ID3D11UnorderedAccessView* raw[8]{};c->CSGetUnorderedAccessViews(0,8,raw);
+        ComPtr<ID3D11UnorderedAccessView> uav[8];for(int i=0;i<8;++i)uav[i].Attach(raw[i]);
+        ComPtr<ID3D11Resource> res[8];D3D11_TEXTURE2D_DESC td[8]{};DXGI_FORMAT vf[8]{};
+        for(int i=0;i<8;++i){if(!uav[i])continue;uav[i]->GetResource(&res[i]);ComPtr<ID3D11Texture2D> t;
+            if(SUCCEEDED(res[i].As(&t)))t->GetDesc(&td[i]);D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};uav[i]->GetDesc(&ud);vf[i]=ud.Format;}
+        auto ok=[&](int i){return uav[i]&&td[i].Width==width&&td[i].Height==height&&
+            (vf[i]==DXGI_FORMAT_R11G11B10_FLOAT||vf[i]==DXGI_FORMAT_R16G16B16A16_FLOAT);};
+        if(displaySlot<0){
+            std::ostringstream diag;diag<<"display UAVs:";
+            for(int i=0;i<8;++i)if(uav[i])diag<<" u"<<i<<"="<<td[i].Width<<"x"<<td[i].Height<<"/tex"<<td[i].Format<<"/view"<<vf[i]<<"/res"<<res[i].Get();
+            // history = another UAV aliasing nothing we write; pick the first matching slot whose resource is unique
+            for(int i:{2,0,1,4,5,6,7}){if(displaySlot>=0)break;if(!ok(i))continue;bool unique=true;
+                for(int j=0;j<8;++j)if(j!=i&&res[j]&&res[j].Get()==res[i].Get())unique=false;
+                if(unique)displaySlot=i;}
+            diag<<" chosen=u"<<displaySlot;HeatShadow::lastDisplayDiag()=diag.str();
+            if(displaySlot<0)throw std::runtime_error(diag.str());
+        }
+        if(!ok(displaySlot))throw std::runtime_error("display slot changed format/size");
+        HeatBridge::ContextStateGuard guard(c.Get(),isolated.Get());clearBackendBindings(c.Get());
+        c->CSSetShader(vf[displaySlot]==DXGI_FORMAT_R11G11B10_FLOAT?copyBack.Get():copyBack4.Get(),nullptr,0);
+        c->CSSetShaderResources(0,1,outputSrv.GetAddressOf());c->CSSetUnorderedAccessViews(0,1,uav[displaySlot].GetAddressOf(),nullptr);
         c->Dispatch((width+7)/8,(height+7)/8,1);++replacements;return true;
 #else
         (void)context;return false;

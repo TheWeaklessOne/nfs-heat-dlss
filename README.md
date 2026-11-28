@@ -1,72 +1,133 @@
-# Need for Speed Heat — FSR 4 + XeFG bridge
+# NFS Heat DLSS: DLAA and DLSS 5 Neural Rendering for Need for Speed Heat
 
-[简体中文](README.zh-CN.md) · [Downloads / experimental release](https://github.com/widmonstertony/nfs-heat-fsr4-xefg/releases)
+Need for Speed Heat (2019, Frostbite, DirectX 11) ships with TAA and FXAA only. This mod hooks the game's own TAA
+pass and feeds NVIDIA DLSS the data that pass already has: jittered HDR colour, depth, motion vectors and camera
+jitter. That gives real DLAA instead of a post-process filter. An optional second mode runs DLSS 5 Neural Rendering
+on the tone-mapped picture before the HUD is composited, so the neural model never touches the HUD.
 
-An experimental, single-player rendering bridge for **Need for Speed Heat**, developed on a MacBookPro16,4 with a Radeon Pro 5600M under Windows. It connects the game's main temporal-AA inputs to **FSR upscaling and Intel XeFG frame generation** through OptiScaler. This is not a graphics driver update and is not an official AMD, Intel, NVIDIA or EA product.
+Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](#tested-on)).
 
-## What it does
+## Modes
 
-- Identifies a specific main-color TAA compute shader, not just a screen-capture overlay.
-- Captures matching depth, motion vectors and camera constants; keeps the game's TAA history intact.
-- Sends jittered linear, tone-mapped color to the upscaler, then passes its full-resolution result into the game's original UI composition.
-- Supports FSR 3.1 or the locally tested **FSR 4.1.1.2740 Navi12 INT8** runtime. **Frame generation is XeFG, not FSR 4 FG.**
-- Enables automatically about 10 seconds after the matching TAA pass appears. **F9 disables the bridge for this game session**; restart Heat to enable again. No two-minute test timeout.
+| Mode | What happens | Measured at 1440p |
+|---|---|---|
+| `taa` | DLAA (preset K) replaces the output of the game's TAA. Bloom, depth of field, motion blur, tonemapping and the UI are still the game's. | 139 fps vs 151 fps with the game's TAA; temporal flicker on a static scene down 58% |
+| `final` | The game's TAA is bypassed. Right after the tonemap pass, DLSS and then DLSS 5 Neural Rendering (through OptiScaler-NR) run on the finished, colour-graded image and the result is written back. Heat draws its UI into a separate target and composites it afterwards, so the HUD stays out of the model. | NR costs about 4 ms of GPU time per pass; "Natural x2" (two passes) ran at 69 fps, 1% low 52 |
 
-## Status and limitations
+The installer picks `final` when you give it an NR runtime and `taa` otherwise. You can switch at any time with the
+game closed.
 
-**Experimental prerelease. Solo/offline only. Do not use in multiplayer or with anti-cheat.**
+## Requirements
 
-Tested game executable: **1.0.60.7040**. Hardware: `VEN_1002&DEV_7360&SUBSYS_021E106B`, MacBookPro16,4 / Radeon Pro 5600M. Other versions, GPUs and drivers are not validated. The installer defaults to this hardware ID; `-AllowUntestedHardware` bypasses that installer check only, and does not make another GPU supported.
+- Need for Speed Heat for PC, build 1.0.60.7040 (the final patch; Steam and EA app share it, but only the Steam
+  copy was tested).
+- An NVIDIA RTX GPU and a recent driver.
+- For Neural Rendering only: `nvngx_dlssnr.dll` 310.9.16. This project does not ship or download it.
+  - RTX 50: NVIDIA's signed DLL, as shipped by games with DLSS 5 support.
+  - RTX 20/30/40: the signed DLL only runs on RTX 50. Build the compatibility DLL from it with
+    [openNR](https://github.com/clshortfuse/openNR) (profile `compat-fp16-310.9.16`). Its output (SHA-256 `CDFA6C1E…`)
+    is the one this mod was tested with on an RTX 4080 Super.
 
-Validation so far:
+## Install
 
-- FSR 3.1 + XeFG: 1,800 consecutive single-player driving frames, **856×480 → 1280×720**, followed by successful backend release and render-hook restoration.
-- FSR 4.1.1 INT8: separate GPU tests confirmed the local FSR 4 model and valid upscaled output; FSR 4 + XeFG passed a 60-app-present test with 36 generated presents / 96 SDK-reported frames. These are **not an in-game FPS benchmark**.
-- The owner reports that the installed game works. This is not broad compatibility or long-session quality certification.
+1. Download the release zip and extract it anywhere outside the game folder.
+2. Close the game.
+3. Run `INSTALL.cmd`. To enable Neural Rendering, use PowerShell instead:
 
-Known gaps: loading/menu/resize transitions, ghosting and HUD interpolation, dynamic camera FOV (backend configured to45°), performance and latency across long sessions. UI is composed by the original game, but interpolated HUD quality is not guaranteed. FSR 4 may be slower than FSR 3.1 on this GPU. A safety failure stops replacement and releases the backend; restarting is required to retry. It does not automatically restore 100% render scale.
+   ```powershell
+   .\heat-dlss.ps1 install -NrDll "C:\path\to\nvngx_dlssnr.dll"
+   ```
 
-## Download and install
+The installer finds the game through Steam or the EA app registry entry (or takes `-GamePath`). It downloads
+Ultimate ASI Loader, OptiScaler-NR and NVIDIA's `nvngx_dlss.dll` from their GitHub releases and checks each one
+against the SHA-256 pinned in `manifest.json`. It stops if any of its files (`d3d11.dll`, `dxgi.dll`,
+`OptiScaler.ini` and so on) is already in the game folder, so it never overwrites another mod.
 
-1. Download and extract the **bridge-kit ZIP** from Releases. GitHub's automatic “Source code” ZIP does not contain the compiled payload.
-2. Start unmodified Heat once, then exit. Restore/remove other graphics injectors first: the installer refuses existing `d3d11.dll`, `dxgi.dll` or their configuration files instead of overwriting them.
-3. Obtain a **working, separately licensed runtime folder** matching `manifest.json`. The public kit deliberately **does not redistribute OptiScaler nightly, Intel runtime DLLs, or the modified Navi12 FSR DLL**. It imports matching files from your own runtime folder, including subdirectories. An ordinary latest OptiScaler package is not guaranteed to contain these exact versions. If you do not already have the matching runtime, this release alone is not a standalone installer.
-4. Double-click `INSTALL.cmd`. Enter the Heat installation folder and your runtime folder. If the game folder is protected, run the command prompt as administrator.
-5. Launch Heat normally and select **Solo**. Keep the initial windowed setup while testing. Press **F9** if the effect misbehaves.
+The bridge needs the in-game TAA at a 100% resolution scale. The installer sets `AntiAliasingPost` and
+`ResolutionScale` in `Documents\Need for Speed Heat\settings\PROFILEOPTIONS_profile` and restores them on uninstall.
+Keep it that way in the graphics menu.
 
-PowerShell alternative:
+Frosty mods can stay. Testing was done with a Frosty pack that includes "Sharpening and Film Grain Begone". The two
+shaders the bridge looks for (TAA and tonemap) have the same hashes upstream found on its own setup, so they do not
+seem to depend on post-FX mods. A completely unmodded game was not tested.
 
-```powershell
-.\Install.ps1 -GamePath 'D:\Games\Need for Speed Heat' -RuntimeSource 'D:\MyRuntime' -Upscaler FSR4
-```
+## Use
 
-Use `-Upscaler FSR3` for the FSR3.1 path. To switch an installed kit, restore it first and reinstall with the other option. `-ValidateOnly` checks inputs without writing game/configuration files. No automatic downloads, driver installation, BCD changes, signature-policy changes or game EXE patching are performed.
+| Command | Effect |
+|---|---|
+| `.\heat-dlss.ps1 status` | Shows where it is installed, the mode and the NR state |
+| `.\heat-dlss.ps1 mode-final` / `mode-taa` | Switches the bridge variant (game closed) |
+| `.\heat-dlss.ps1 nr-on` / `nr-off` | Neural Rendering on or off; takes effect on the next start |
+| `UNINSTALL.cmd` | Removes exactly the files the installer wrote and restores the two game settings |
 
-The installer selects windowed mode, custom graphics, TAA and **66.6667% internal rendering**. Other graphics settings and the savegame are not deliberately changed. Paths are generated locally; there is no dependency on the developer's drive letters or home directory. Keep the extracted kit for recovery.
+In game:
 
-## Restore
+- **F10**: A/B switch between DLSS and the game's own TAA. DLSS keeps running, so its history stays warm.
+- **F9**: turns the bridge off until the next start.
+- A file named `HeatDlssBridge.off` next to the ASI does the same as F10 (useful for scripted captures).
 
-Exit Heat, run `RESTORE.cmd`, and enter the same game folder. DLLs must still match recorded hashes. The installer-owned files and logs are moved into `HeatTemporalBridge-backups/<timestamp>` in the game folder, not permanently deleted. Only the four changed profile fields are restored; fields you changed again after installing are preserved. Unknown/modified DLLs cause restoration to stop for review.
+Live NR presets: copy `extras\HeatDlssBridge-NR-keys.ahk` into the game folder and run it with
+[AutoHotkey v2](https://www.autohotkey.com/) after the game starts. F4 toggles NR. F5 to F8 switch between Natural
+x1 (the default), Natural x2, Cinematic x2 strong and Max x3. OptiScaler-NR rereads these settings from
+`OptiScaler.ini` within about 200 ms, so no restart is needed.
 
-After a partial failed installation, use the same recovery command. Inspect the retained backup if an error remains. Do not indiscriminately delete existing game files.
+**Online play:** run `UNINSTALL.cmd` first. The mod has not been tested online.
 
-## Build and source
+## How it works
 
-Build from an x64 Visual Studio2022 Developer PowerShell with MSVC and a Windows11 SDK:
+- Ultimate ASI Loader (as `d3d11.dll`) loads `HeatDlssBridge.asi`. The ASI hooks `ID3D11DeviceContext::Dispatch`
+  and identifies the main-colour TAA compute shader by SHA-256. The garage and menu TAA uses a different shader and is
+  left alone.
+- At that dispatch: `t0` is depth (reversed Z), `t1` is low-resolution motion vectors (NDC, scaled −0.5·width and
+  +0.5·height), `t3` is the jittered HDR colour (R11G11B10F), and `CB0` (512 bytes) holds size, inverse
+  view-projection, frame time, the reset flag and exposure.
+- DLSS is evaluated through the NGX API exported by OptiScaler-NR (`dxgi.dll` in the game folder): DLAA with the HDR,
+  auto-exposure, inverted-depth and low-resolution-MV flags, sharpness 0, preset K.
+- `taa` mode copies the DLSS result over the TAA output UAV after the game's own dispatch. The TAA history buffer is
+  never touched.
+- `final` mode copies the raw jittered colour into the TAA output and, right after the tonemap draw (target 2560x1440
+  R10G10B10A2), runs DLSS plus NR on that image with the depth, motion vectors and jitter captured at the TAA pass.
 
-```powershell
-.\Build.ps1 -NgxInclude 'C:\SDKs\ngx-headers' -XeFgInclude 'C:\SDKs\XeSS\inc\xess_fg'
-```
+**Jitter without a GPU stall.** Reading `CB0` every frame through a staging copy and a blocking `Map` cost 30% of the
+frame rate (107 vs 151 fps). The game's jitter turned out to be exactly `X = 0.5 − Halton2(k)`,
+`Y = frac(Halton3(k) + 1/6) − 0.5`, with `k` advancing once per frame (fit error around 1e-5 over 250 frames).
+The bridge copies `CB0` into a 4-deep staging ring, reads the copy from three passes earlier with
+`D3D11_MAP_FLAG_DO_NOT_WAIT`, recovers `k` from that jitter and predicts the current one. Every prediction is checked
+when its own constants arrive. An unknown or failed state falls back to the blocking read for that frame. In a field
+test that gave 4455 verified predictions, 12 misses (during a world load) and 3 blocking reads per session.
 
-Supply NVIDIA NGX declarations and Intel XeFG SDK headers under their own terms; they are not vendored. No NVIDIA DLSS runtime is included or needed on the tested AMD GPU. MinHook source is vendored with its license. Public builds do not dump game shader bytecode, constant buffers or screenshots. Optional local logs remain in the installed plugin folder and are never uploaded automatically.
+## Known limits
 
-## Dependencies and credits
+- The reset flag, frame time and exposure come from constants three frames old, so a camera cut resets the DLSS
+  history three frames late. No ghosting was seen in testing, but cutscenes were not checked.
+- Shader hashes belong to build 1.0.60.7040.
+- DLAA only. The render resolution has to equal the output resolution.
+- Not tested: long sessions, rain while driving, the EA app copy, ultrawide or 4K, other GPUs.
 
-- [OptiScaler](https://github.com/optiscaler/OptiScaler), GNU GPLv3; tested runtime identifies as v10dev `b19cfd29` (20261027). Obtain its binaries/source from the upstream project. Hashes pin the tested binary, not the newest one.
-- [Intel XeSS / XeFG SDK](https://github.com/intel/xess), Intel Simplified Software License; XeFG1.3.1 used by the tested path.
-- [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), relevant file licenses apply. The tested local Navi12 FSR4.1.1 payload is modified, unofficial and not bundled here.
-- [FSR4 shader performance overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides), source of the local Navi12 modification route; consult its GPL notices and AMD notices. No prebuilt shader captures are included here.
-- [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader), MIT; its unmodified loader is included in the release kit.
-- [MinHook](https://github.com/TsudaKageyu/minhook), BSD-style license, included under `licenses/`.
+## Tested on
 
-Bridge source/scripts: MIT. Third-party components retain their own terms. Never describe this package as an official FSR4 driver for all Macs. Do not publish logs containing personal paths or account information without reviewing them first.
+Windows 11, Ryzen 7 7800X3D, RTX 4080 Super, 2560x1440, borderless window, Ultra preset, Steam build 1.0.60.7040,
+November 2026. Frame rates were recorded with PresentMon on a static daytime scene near the garage.
+
+## Build
+
+Run `build.cmd`. It needs Visual Studio 2022 or newer with the C++ x64 tools and a Windows SDK. It downloads the NGX
+headers from NVIDIA/DLSS v310.9.16 into `build\` and writes `bin\HeatDlssBridge.asi` (`taa`) and
+`bin\HeatDlssBridgeFinal.asi` (`final`). The installer accepts self-built binaries with a warning.
+
+## Credits
+
+- [widmonstertony/nfs-heat-fsr4-xefg](https://github.com/widmonstertony/nfs-heat-fsr4-xefg) found the TAA pass, its
+  inputs and the final-pass approach, and wrote the state guards this bridge is built on. This repository keeps its
+  history. Changes here: the NVIDIA DLSS/DLAA display path without XeFG, explicit compute-state save and restore,
+  auto-detection of the TAA output slot and format, recovery from restore mismatches, the A/B switch, stall-free
+  jitter prediction, and running DLSS and NR after the tonemap pass.
+- OptiScaler and its DLSS-NR forks by Dagherbou, wilsjo2 and jlrouzies-fr do the NGX side and Neural Rendering.
+- ThirteenAG for Ultimate ASI Loader, Tsuda Kageyu for MinHook, clshortfuse for openNR.
+
+The changes in this fork were written with AI coding agents (Claude Code), directed and tested in game by
+TheWeaklessOne.
+
+## License
+
+MIT (see `LICENSE`). Third-party components keep their own licenses: see `licenses/THIRD-PARTY-NOTICES.md`.
