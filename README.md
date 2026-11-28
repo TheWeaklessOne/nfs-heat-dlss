@@ -9,6 +9,22 @@ Also on Nexus Mods: [Heat DLSS](https://www.nexusmods.com/needforspeedheat/mods/
 
 Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](#tested-on)).
 
+## Three ways in
+
+- **Install it yourself:** follow [Install](#install) below.
+- **Let your AI agent install it:** paste this into Claude Code, Codex or any agent that can run PowerShell on your PC:
+
+  ```text
+  Install the NFS Heat DLSS mod from https://github.com/TheWeaklessOne/nfs-heat-dlss on this PC.
+  Download the latest release zip, read AGENTS.md in it, and follow its install procedure:
+  run the preflight checks, ask me before removing any existing mod files, and ask me whether
+  I want DLSS 5 Neural Rendering (if yes, I'll give you the path to my nvngx_dlssnr.dll).
+  When it's installed, tell me how to verify it in game and how to uninstall.
+  ```
+
+- **You are an agent:** read [AGENTS.md](AGENTS.md). It has the facts, the install and verify procedure,
+  troubleshooting and safety rules.
+
 ## Screenshots
 
 Same frame, switched live with F10 (DLSS vs the game's TAA) and the NR toggle. 2560x1440, crops enlarged 2x.

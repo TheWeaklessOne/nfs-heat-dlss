@@ -1,0 +1,10 @@
+# NFS Heat DLSS
+
+> DLAA and DLSS 5 Neural Rendering for Need for Speed Heat (PC, DirectX 11). Hooks the game's own TAA pass and feeds NVIDIA DLSS the game's depth, motion vectors and camera jitter; optional Neural Rendering runs before the HUD is drawn. Windows, NVIDIA RTX, single-player. MIT.
+
+- [AGENTS.md](https://github.com/TheWeaklessOne/nfs-heat-dlss/blob/main/AGENTS.md): install, verify, troubleshoot and develop; written for AI agents
+- [README.md](https://github.com/TheWeaklessOne/nfs-heat-dlss/blob/main/README.md): overview, screenshots, manual install
+- [manifest.json](https://github.com/TheWeaklessOne/nfs-heat-dlss/blob/main/manifest.json): pinned dependencies and SHA-256
+- [Releases](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases): installable zip
+- [Nexus Mods page](https://www.nexusmods.com/needforspeedheat/mods/833)
+- Related: [Sharp UI Text](https://www.nexusmods.com/needforspeedheat/mods/834) (Frosty mod, sharper UI text at 1440p/4K)
