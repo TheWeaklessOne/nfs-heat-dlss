@@ -3,6 +3,16 @@
 Operating notes for AI agents that install, troubleshoot, review or develop this project. Humans: start at
 [README.md](README.md).
 
+## Get the v0.1.0 build
+
+Use the [v0.1.0 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0). GitHub’s latest stable release endpoint skips prereleases.
+Download [`NFS-Heat-DLSS-v0.1.0.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) and [its checksum](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip.sha256).
+In PowerShell, compare `(Get-FileHash .\NFS-Heat-DLSS-v0.1.0.zip -Algorithm SHA256).Hash` with the first field
+of the checksum file, ignoring case. Stop on mismatch. Extract outside the game folder, open `NFS-Heat-DLSS\`
+and check that `manifest.json` reports `0.1.0`. Run the following commands there in Windows PowerShell 5.1 or PowerShell 7.
+
+The v0.1.0 source tag predates this guide. The release ZIP includes `NFS-Heat-DLSS/AGENTS.md` and both compiled ASI files.
+
 ## What this is
 
 A mod for **Need for Speed Heat** (PC, Steam app 1222680, also sold on the EA app; Frostbite, DirectX 11 only) that
@@ -30,9 +40,6 @@ run **DLSS 5 Neural Rendering** (NR) on the tone-mapped image before the HUD is 
 
 ## Install procedure
 
-Run everything from the extracted release folder (or a clone with `bin\*.asi` built). Windows PowerShell 5.1 or
-PowerShell 7 both work.
-
 1. Preflight. Stop and report to the user if any check fails.
    - The game is not running: `Get-Process NeedForSpeedHeat -ErrorAction SilentlyContinue` returns nothing.
    - `.\heat-dlss.ps1 status` finds the game. If it does not, ask the user for the folder that contains
@@ -51,13 +58,21 @@ PowerShell 7 both work.
    - No line contains `_FAIL` (`SHADOW_FAIL`, `DISPLAY_FAIL`, `TONEMAP_DLSS_FAIL`, `FINAL_SR_FAIL`).
    - F10 in game switches between DLSS and the game's TAA; each press logs `AB_TOGGLE F10 showDlss=0|1`.
 
+## Update or roll back
+
+Check `.\heat-dlss.ps1 status` first. If the requested version is already present, verify it in place.
+If the NR DLL is missing, `nr-on` alone cannot add it. Reinstall with `-NrDll` if requested.
+For a version change or reinstall, confirm removal with the user, close the game and follow [Update or remove](README.md#update-or-remove).
+Keep the previous package and settings for rollback. Stop on unexpected leftovers. After reinstalling,
+check the version with `status` and repeat the in-game checks above. Report any checks still pending.
+
 ## Operate
 
 | Goal | Command (game closed unless noted) |
 |---|---|
 | Show state | `.\heat-dlss.ps1 status` |
 | DLAA only, fastest | `.\heat-dlss.ps1 mode-taa` then `.\heat-dlss.ps1 nr-off` |
-| DLSS + NR after tonemap | `.\heat-dlss.ps1 mode-final` then `.\heat-dlss.ps1 nr-on` |
+| DLSS + NR after tonemap (NR DLL already installed) | `.\heat-dlss.ps1 mode-final` then `.\heat-dlss.ps1 nr-on` |
 | NR on/off live (game running) | edit `[DlssNr] Enabled=true|false` in `OptiScaler.ini`; OptiScaler-NR rereads it within ~200 ms |
 | Remove everything | `.\heat-dlss.ps1 uninstall` (restores the two game settings) |
 
@@ -96,6 +111,12 @@ PowerShell 7 both work.
 Shader hashes the bridge matches: TAA compute `7c20edc9…`, tonemap pixel shader `6a05f85f…`
 (`heat_d3d11_probe.cpp`). A game patch that changes them stops the bridge from engaging.
 
+## Issues and contributions
+
+Follow [Issues and contributions](README.md#issues-and-contributions). Check both open and closed issues
+and [pull requests](https://github.com/TheWeaklessOne/nfs-heat-dlss/pulls?q=is%3Apr) first. Reproduce the problem where possible.
+Keep logs private until redacted. Submit only when the user requests it.
+
 ## Develop and release
 
 - Build: `build.cmd` (VS 2022+ C++ x64). Outputs `bin\HeatDlssBridge.asi` and `bin\HeatDlssBridgeFinal.asi`.
@@ -105,5 +126,8 @@ Shader hashes the bridge matches: TAA compute `7c20edc9…`, tonemap pixel shade
   `manifest.json`, `INSTALL.cmd`, `UNINSTALL.cmd`, `LICENSE`, `README.md`, `AGENTS.md`, and attach it with a
   `.sha256` file to a GitHub release. Mirror on Nexus Mods
   ([mod 833](https://www.nexusmods.com/needforspeedheat/mods/833)) with the AI-Generated tag.
+- Before tagging, check that the commit contains the guide, the manifest version matches the tag and all
+  download links name the intended release assets. Package the docs from that commit. Check the ZIP contents,
+  checksum and install steps against the published assets. Link the matching guide in the release notes.
 - Commits use the GitHub noreply address. Upstream history (widmonstertony/nfs-heat-fsr4-xefg, MIT) is kept for
   attribution.

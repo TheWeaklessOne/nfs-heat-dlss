@@ -1,29 +1,20 @@
-# NFS Heat DLSS: DLAA and DLSS 5 Neural Rendering for Need for Speed Heat
+# NFS Heat DLSS
 
-Need for Speed Heat (2019, Frostbite, DirectX 11) ships with TAA and FXAA only. This mod hooks the game's own TAA
-pass and feeds NVIDIA DLSS the data that pass already has: jittered HDR colour, depth, motion vectors and camera
-jitter. That gives real DLAA instead of a post-process filter. An optional second mode runs DLSS 5 Neural Rendering
-on the tone-mapped picture before the HUD is composited, so the neural model never touches the HUD.
+This mod replaces TAA in Need for Speed Heat with NVIDIA DLAA using the game’s depth and motion vectors.
+DLSS 5 Neural Rendering is optional. **Experimental · Windows · RTX · single-player only.**
+
+**Ask your agent**
+
+```text
+Install NFS Heat DLSS v0.1.0. Check compatibility, ask before replacing mods, verify and show how to uninstall. Use the agent guide at https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0
+```
+
+**[Install manually](#install)** — Close the game, extract the [v0.1.0 ZIP](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) outside the game folder and run `INSTALL.cmd`.
+Press **F10** while driving to compare DLAA with TAA.
+
+**[Agent guide](AGENTS.md)** · [Requirements](#requirements) · [Update or remove](#update-or-remove) · [Report a bug](#issues-and-contributions)
 
 Also on Nexus Mods: [Heat DLSS](https://www.nexusmods.com/needforspeedheat/mods/833).
-
-Status: **experimental**. Single-player only. Tested on one PC (see [Tested on](#tested-on)).
-
-## Three ways in
-
-- **Install it yourself:** follow [Install](#install) below.
-- **Let your AI agent install it:** paste this into Claude Code, Codex or any agent that can run PowerShell on your PC:
-
-  ```text
-  Install the NFS Heat DLSS mod from https://github.com/TheWeaklessOne/nfs-heat-dlss on this PC.
-  Download the latest release zip, read AGENTS.md in it, and follow its install procedure:
-  run the preflight checks, ask me before removing any existing mod files, and ask me whether
-  I want DLSS 5 Neural Rendering (if yes, I'll give you the path to my nvngx_dlssnr.dll).
-  When it's installed, tell me how to verify it in game and how to uninstall.
-  ```
-
-- **You are an agent:** read [AGENTS.md](AGENTS.md). It has the facts, the install and verify procedure,
-  troubleshooting and safety rules.
 
 ## Screenshots
 
@@ -70,7 +61,8 @@ game closed.
 
 ## Install
 
-1. Download the release zip and extract it anywhere outside the game folder.
+1. Download [`NFS-Heat-DLSS-v0.1.0.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) from the [v0.1.0 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0).
+   Check its [SHA-256](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip.sha256) before extracting outside the game folder. GitHub’s source archives omit the built mod.
 2. Close the game.
 3. Run `INSTALL.cmd`. To enable Neural Rendering, use PowerShell instead:
 
@@ -90,6 +82,14 @@ Keep it that way in the graphics menu.
 Frosty mods can stay. Testing was done with a Frosty pack that includes "Sharpening and Film Grain Begone". The two
 shaders the bridge looks for (TAA and tonemap) have the same hashes upstream found on its own setup, so they do not
 seem to depend on post-FX mods. A completely unmodded game was not tested.
+
+## Update or remove
+
+This is the first public build. Keep the extracted folder for removal or a reinstall.
+Close the game. Back up your edited `OptiScaler.ini` and any custom files in `OptiScaler\`.
+Run `UNINSTALL.cmd` from the installed version’s folder to restore the saved anti-aliasing and resolution scale. Check any warnings about files left behind.
+For an update or rollback, extract the desired version into a fresh folder and follow its own install guide.
+Reapply custom settings selectively. Run `.\heat-dlss.ps1 status` in PowerShell to check the installed version.
 
 ## Use
 
@@ -154,6 +154,17 @@ November 2026. Frame rates were recorded with PresentMon on a static daytime sce
 Run `build.cmd`. It needs Visual Studio 2022 or newer with the C++ x64 tools and a Windows SDK. It downloads the NGX
 headers from NVIDIA/DLSS v310.9.16 into `build\` and writes `bin\HeatDlssBridge.asi` (`taa`) and
 `bin\HeatDlssBridgeFinal.asi` (`final`). The installer accepts self-built binaries with a warning.
+
+## Issues and contributions
+
+[Search existing reports](https://github.com/TheWeaklessOne/nfs-heat-dlss/issues?q=is%3Aissue) before [opening an issue](https://github.com/TheWeaklessOne/nfs-heat-dlss/issues/new).
+Include the mod version, game build and store, GPU and driver, rendering mode, steps to reproduce,
+and what you expected and saw. Share only relevant lines from `heat-shader-probe-*.log` and `OptiScaler.log`.
+Remove usernames and personal paths.
+
+For a fix, fork the repo, branch from `main`, [build](#build) and follow the [test instructions](AGENTS.md#develop-and-release).
+Open a focused PR against `main` with the issue link, what changed and what you tested. Distinguish scratch installs
+from in-game tests. Leave game files and NVIDIA DLLs out of the PR.
 
 ## Credits
 
