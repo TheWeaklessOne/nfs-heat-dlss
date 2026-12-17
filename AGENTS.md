@@ -3,15 +3,15 @@
 Operating notes for AI agents that install, troubleshoot, review or develop this project. Humans: start at
 [README.md](README.md).
 
-## Get the v0.1.0 build
+## Get the v0.1.1-alt-tab.1 build
 
-Use the [v0.1.0 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0). GitHub’s latest stable release endpoint skips prereleases.
-Download [`NFS-Heat-DLSS-v0.1.0.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) and [its checksum](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip.sha256).
-In PowerShell, compare `(Get-FileHash .\NFS-Heat-DLSS-v0.1.0.zip -Algorithm SHA256).Hash` with the first field
+Use the [v0.1.1-alt-tab.1 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.1-alt-tab.1). GitHub’s latest stable release endpoint skips prereleases.
+Download [`NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.1-alt-tab.1/NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip) and [its checksum](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.1-alt-tab.1/NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip.sha256).
+In PowerShell, compare `(Get-FileHash .\NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip -Algorithm SHA256).Hash` with the first field
 of the checksum file, ignoring case. Stop on mismatch. Extract outside the game folder, open `NFS-Heat-DLSS\`
-and check that `manifest.json` reports `0.1.0`. Run the following commands there in Windows PowerShell 5.1 or PowerShell 7.
+and check that `manifest.json` reports `0.1.1-alt-tab.1`. Run the following commands there in Windows PowerShell 5.1 or PowerShell 7.
 
-The v0.1.0 source tag predates this guide. The release ZIP includes `NFS-Heat-DLSS/AGENTS.md` and both compiled ASI files.
+Use the named release ZIP for the compiled ASI files. For an existing installation, follow [Update or roll back](#update-or-roll-back) first.
 
 ## What this is
 
@@ -23,7 +23,7 @@ run **DLSS 5 Neural Rendering** (NR) on the tone-mapped image before the HUD is 
   `d3d11.dll`. It calls NGX through OptiScaler-NR, which sits in the game folder as `dxgi.dll`.
 - Single-player only. The game has no kernel anti-cheat, but online play with injected DLLs is untested: uninstall
   before going online.
-- Status: experimental, v0.1.0. Verified on one PC: Windows 11, RTX 4080 Super, 2560x1440, Steam build 1.0.60.7040.
+- Status: experimental, v0.1.1-alt-tab.1. Offline tests only for this build. The original v0.1.0 was tested on one PC with Windows 11, RTX 4080 Super, 2560x1440, Steam build 1.0.60.7040.
 
 ## Facts an installer needs
 
@@ -119,6 +119,9 @@ Keep logs private until redacted. Submit only when the user requests it.
 
 ## Develop and release
 
+- After building, run `tests\resize-warp.cmd` for the offline resize test. It uses D3D11 WARP and stubs NGX
+  release. For issue #1, also check fullscreen Alt+Tab while driving with DLAA on and off in both modes.
+  Look for `TAA_PAUSE` and `TAA_RESUME` if inputs changed, then verify F10 and the rendered image.
 - Build: `build.cmd` (VS 2022+ C++ x64). Outputs `bin\HeatDlssBridge.asi` and `bin\HeatDlssBridgeFinal.asi`.
 - After changing a dependency, update its URL and SHA-256 in `manifest.json`, then test install and uninstall on a
   scratch folder (`-GamePath <dir with an empty NeedForSpeedHeat.exe> -ProfilePath <copy of the settings file>`).

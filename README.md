@@ -3,13 +3,15 @@
 This mod replaces TAA in Need for Speed Heat with NVIDIA DLAA using the game’s depth and motion vectors.
 DLSS 5 Neural Rendering is optional. **Experimental · Windows · RTX · single-player only.**
 
+**Fullscreen Alt+Tab test build.** Both modes passed offline tests with simulated NGX calls. In-game verification is pending. [Upgrading from v0.1.0?](#update-or-remove)
+
 **Ask your agent**
 
 ```text
-Install NFS Heat DLSS v0.1.0. Check compatibility, ask before replacing mods, verify and show how to uninstall. Use the agent guide at https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0
+Install NFS Heat DLSS v0.1.1-alt-tab.1. Check compatibility, ask before removing an existing install, verify and show how to uninstall. Use https://github.com/TheWeaklessOne/nfs-heat-dlss/blob/v0.1.1-alt-tab.1/AGENTS.md
 ```
 
-**[Install manually](#install)** — Close the game, extract the [v0.1.0 ZIP](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) outside the game folder and run `INSTALL.cmd`.
+**[Install manually](#install)** — Close the game, extract the [v0.1.1-alt-tab.1 ZIP](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.1-alt-tab.1/NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip) outside the game folder and run `INSTALL.cmd`.
 Press **F10** while driving to compare DLAA with TAA.
 
 **[Agent guide](AGENTS.md)** · [Requirements](#requirements) · [Update or remove](#update-or-remove) · [Report a bug](#issues-and-contributions)
@@ -21,18 +23,18 @@ Also on Nexus Mods: [Heat DLSS](https://www.nexusmods.com/needforspeedheat/mods/
 Same frame, switched live with F10 (DLSS vs the game's TAA) and the NR toggle. 2560x1440, crops enlarged 2x.
 The HUD is identical in all three: it never goes through DLSS or the neural model.
 
-![Night in Palm City: towers and billboard](docs/img/heat-city-zoom1.png)
-![Night in Palm City: street lights and foliage](docs/img/heat-city-zoom2.png)
-![Night in Palm City: wet asphalt and the car](docs/img/heat-city-zoom3.png)
-![Night, neon sign](docs/img/heat-night-zoom-sign.png)
-![Night, chain-link fence and puddle](docs/img/heat-night-zoom-fence.png)
-![Day, radio tower: TAA loses the antenna, DLAA keeps it](docs/img/heat-zoom-tower.png)
-![Day, palms over the bay](docs/img/heat-zoom-palms.png)
+![Night in Palm City: towers and billboard](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-zoom1.png)
+![Night in Palm City: street lights and foliage](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-zoom2.png)
+![Night in Palm City: wet asphalt and the car](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-zoom3.png)
+![Night, neon sign](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-night-zoom-sign.png)
+![Night, chain-link fence and puddle](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-night-zoom-fence.png)
+![Day, radio tower: TAA loses the antenna, DLAA keeps it](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-zoom-tower.png)
+![Day, palms over the bay](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-zoom-palms.png)
 
-Full frames: Palm City [TAA](docs/img/heat-city-taa.jpg) / [DLAA](docs/img/heat-city-dlaa.jpg) /
-[DLAA + NR](docs/img/heat-city-nr.jpg), garage at night [TAA](docs/img/heat-night-taa.jpg) / [DLAA](docs/img/heat-night-dlaa.jpg) /
-[DLAA + NR](docs/img/heat-night-nr.jpg), day [TAA](docs/img/heat-day-taa.jpg) / [DLAA](docs/img/heat-day-dlaa.jpg) /
-[DLAA + NR](docs/img/heat-day-nr.jpg).
+Full frames: Palm City [TAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-taa.jpg) / [DLAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-dlaa.jpg) /
+[DLAA + NR](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-city-nr.jpg), garage at night [TAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-night-taa.jpg) / [DLAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-night-dlaa.jpg) /
+[DLAA + NR](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-night-nr.jpg), day [TAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-day-taa.jpg) / [DLAA](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-day-dlaa.jpg) /
+[DLAA + NR](https://raw.githubusercontent.com/TheWeaklessOne/nfs-heat-dlss/v0.1.1-alt-tab.1/docs/img/heat-day-nr.jpg).
 
 What to look for: DLAA resolves thin geometry the game's TAA blurs away (antenna, tower lattice, power lines, the
 fence mesh) and keeps foliage crisp. NR makes neon and lamps punchier and lifts night shadows; by day it slightly
@@ -61,8 +63,10 @@ game closed.
 
 ## Install
 
-1. Download [`NFS-Heat-DLSS-v0.1.0.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip) from the [v0.1.0 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0).
-   Check its [SHA-256](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.0/NFS-Heat-DLSS-v0.1.0.zip.sha256) before extracting outside the game folder. GitHub’s source archives omit the built mod.
+If Heat already has this mod, [remove the installed version](#update-or-remove) before installing the test build.
+
+1. Download [`NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip`](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.1-alt-tab.1/NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip) from the [v0.1.1-alt-tab.1 prerelease](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.1-alt-tab.1).
+   Check its [SHA-256](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/download/v0.1.1-alt-tab.1/NFS-Heat-DLSS-v0.1.1-alt-tab.1.zip.sha256) before extracting outside the game folder. GitHub’s source archives omit the built mod.
 2. Close the game.
 3. Run `INSTALL.cmd`. To enable Neural Rendering, use PowerShell instead:
 
@@ -85,7 +89,7 @@ seem to depend on post-FX mods. A completely unmodded game was not tested.
 
 ## Update or remove
 
-This is the first public build. Keep the extracted folder for removal or a reinstall.
+Keep each extracted folder for removal or rollback to [v0.1.0](https://github.com/TheWeaklessOne/nfs-heat-dlss/releases/tag/v0.1.0).
 Close the game. Back up your edited `OptiScaler.ini` and any custom files in `OptiScaler\`.
 Run `UNINSTALL.cmd` from the installed version’s folder to restore the saved anti-aliasing and resolution scale. Check any warnings about files left behind.
 For an update or rollback, extract the desired version into a fresh folder and follow its own install guide.
@@ -102,7 +106,7 @@ Reapply custom settings selectively. Run `.\heat-dlss.ps1 status` in PowerShell 
 
 In game:
 
-- **F10**: A/B switch between DLSS and the game's own TAA. DLSS keeps running, so its history stays warm.
+- **F10**: A/B switch between DLSS and the game's own TAA. In `taa` mode DLSS keeps running while you view TAA.
 - **F9**: turns the bridge off until the next start.
 - A file named `HeatDlssBridge.off` next to the ASI does the same as F10 (useful for scripted captures).
 
@@ -144,7 +148,7 @@ test that gave 4455 verified predictions, 12 misses (during a world load) and 3 
 - DLAA only. The render resolution has to equal the output resolution.
 - Not tested: long sessions, rain while driving, the EA app copy, ultrawide or 4K, other GPUs.
 
-## Tested on
+## Original v0.1.0 test system
 
 Windows 11, Ryzen 7 7800X3D, RTX 4080 Super, 2560x1440, borderless window, Ultra preset, Steam build 1.0.60.7040,
 November 2026. Frame rates were recorded with PresentMon on a static daytime scene near the garage.

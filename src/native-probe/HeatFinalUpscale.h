@@ -16,8 +16,12 @@ struct Bridge {
     unsigned captures=0,composites=0,skipped=0,tonemapPasses=0;
     ComPtr<ID3D11Resource> tmRes; ComPtr<ID3D11ShaderResourceView> tmSrv; ComPtr<ID3D11Texture2D> tmOut; ComPtr<ID3D11UnorderedAccessView> tmOutUav;
     ComPtr<ID3D11ComputeShader> toUnorm;
+    void cancelCapture(){
+        pending=false;
+        rawColor.Reset();
+    }
     static D3D11_TEXTURE2D_DESC describe(ID3D11View* view) {
-        if(!view)throw std::runtime_error("SR missing view");
+        if(!view)throw HeatShadow::FrameUnavailable("SR missing view");
         ComPtr<ID3D11Resource> r;ComPtr<ID3D11Texture2D> t;view->GetResource(&r);
         check(r.As(&t),"SR texture view");D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);return d;
     }
@@ -53,9 +57,9 @@ struct Bridge {
             blob.Reset();error.Reset();check(D3DCompile(code4,strlen(code4),"HeatRawTAA4",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error),"SR raw4 shader compile");
             check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&rawCopy4),"SR raw4 shader");
         }
-        if(cd.Width!=width||cd.Height!=height)throw std::runtime_error("SR render size changed");
+        if(cd.Width!=width||cd.Height!=height)throw HeatShadow::FrameUnavailable("SR render size changed");
         ComPtr<ID3D11Buffer> cb;UINT first=0,count=0;c->CSGetConstantBuffers1(0,1,&cb,&first,&count);
-        if(!cb||count<32)throw std::runtime_error("SR missing temporal constants");
+        if(!cb||count<32)throw HeatShadow::FrameUnavailable("SR missing temporal constants");
         D3D11_BUFFER_DESC bd{};cb->GetDesc(&bd);if(uint64_t(first)*16+512>bd.ByteWidth)throw std::runtime_error("SR temporal constants bounds");
         D3D11_BOX box{first*16,0,0,first*16+512,1,1};c->CopySubresourceRegion(taaConstants.Get(),0,0,0,0,cb.Get(),0,&box);
         copyInput(c,ds.Get(),depth,depthSrv);copyInput(c,mv.Get(),motion,motionSrv);
@@ -66,7 +70,8 @@ struct Bridge {
         ComPtr<ID3D11UnorderedAccessView> target,history;c->CSGetUnorderedAccessViews(2,1,&target);c->CSGetUnorderedAccessViews(3,1,&history);
         auto td=describe(target.Get());D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};target->GetDesc(&ud);
         const bool r11=ud.Format==DXGI_FORMAT_R11G11B10_FLOAT,f16=ud.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
-        if(td.Width!=width||td.Height!=height||(!r11&&!f16))throw std::runtime_error("SR raw output mismatch fmt="+std::to_string(ud.Format));
+        if(td.Width!=width||td.Height!=height)throw HeatShadow::FrameUnavailable("SR raw output resized");
+        if(!r11&&!f16)throw std::runtime_error("SR raw output mismatch fmt="+std::to_string(ud.Format));
         ComPtr<ID3D11Resource> tr,hr;target->GetResource(&tr);if(history)history->GetResource(&hr);
         if(tr.Get()==hr.Get())throw std::runtime_error("SR refusing to alter TAA history");
         HeatBridge::ComputeBindings guard(c);HeatShadow::clearBackendBindings(c);
@@ -99,7 +104,22 @@ struct Bridge {
                 check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&toUnorm),"to-unorm shader");}
         }
         auto& b=HeatShadow::instance();std::string result;
-        ID3D11RenderTargetView* rts[8]{};ID3D11DepthStencilView* ds=nullptr;c->OMGetRenderTargets(8,rts,&ds);c->OMSetRenderTargets(0,nullptr,nullptr);
+        // A resize can interrupt run() after the game's targets were unbound.
+        // Restore them on both the normal and exception paths.
+        struct RestoreTargets {
+            ID3D11DeviceContext1* c;
+            ID3D11RenderTargetView* rts[8]{};
+            ID3D11DepthStencilView* ds=nullptr;
+            explicit RestoreTargets(ID3D11DeviceContext1* context):c(context){
+                c->OMGetRenderTargets(8,rts,&ds);
+                c->OMSetRenderTargets(0,nullptr,nullptr);
+            }
+            ~RestoreTargets(){
+                c->OMSetRenderTargets(8,rts,ds);
+                for(auto* x:rts)if(x)x->Release();
+                if(ds)ds->Release();
+            }
+        } restore(c);
         {
             HeatBridge::ComputeBindings saved(c);HeatShadow::clearBackendBindings(c);
             c->CSSetShaderResources(0,1,depthSrv.GetAddressOf());c->CSSetShaderResources(1,1,motionSrv.GetAddressOf());
@@ -113,7 +133,6 @@ struct Bridge {
             HeatShadow::clearBackendBindings(c);
         }
         c->CopyResource(r.Get(),tmOut.Get());
-        c->OMSetRenderTargets(8,rts,ds);for(auto* x:rts)if(x)x->Release();if(ds)ds->Release();
         ++tonemapPasses;
         if(tonemapPasses==1||tonemapPasses%600==0)result+=" TONEMAP_DLSS count="+std::to_string(tonemapPasses)+" "+std::to_string(width)+"x"+std::to_string(height)+" uiUntouched=1";
         return result;

@@ -60,6 +60,9 @@ inline float half(unsigned short h) {
     return s*std::ldexp(e?1.0f+float(f)/1024:float(f),e?e-15:-24);
 }
 inline std::string& lastDisplayDiag(){static std::string d;return d;}
+// Only transient binding/size changes are recoverable. Device, NGX, format
+// and state restoration errors still disable the bridge for this session.
+struct FrameUnavailable : std::runtime_error { using std::runtime_error::runtime_error; };
 struct Surface {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11UnorderedAccessView> uav;
@@ -76,10 +79,12 @@ struct Backend {
     Surface exposure;
     NVSDK_NGX_Parameter* parameters=nullptr;
     NVSDK_NGX_Handle* feature=nullptr;
+    HMODULE provider=nullptr;
     decltype(&NVSDK_NGX_D3D11_EvaluateFeature) evaluate=nullptr;
     decltype(&NVSDK_NGX_D3D11_ReleaseFeature) release=nullptr;
     UINT width=0,height=0;
     UINT outputWidth=0,outputHeight=0;
+    bool outputChanged=false;
     bool ldrInput=false;
     unsigned frames=0;
     bool failed=false;
@@ -165,17 +170,20 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
         check(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&copyBack4),"create copyback4");
 #endif
         // DLSS build: the NGX provider is OptiScaler(-NR), loaded by the game as its dxgi.dll proxy.
-        wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);
-        std::filesystem::path backendPath=std::filesystem::path(exe).parent_path()/L"dxgi.dll";
-        HMODULE m=LoadLibraryExW(backendPath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
-        if(!m)throw std::runtime_error("load verified backend");
-        auto init=get<decltype(&NVSDK_NGX_D3D11_Init)>(m,"NVSDK_NGX_D3D11_Init");
+        if(!provider){
+            wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);
+            auto path=std::filesystem::path(exe).parent_path()/L"dxgi.dll";
+            provider=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+            if(!provider)throw std::runtime_error("load verified backend");
+            auto start=get<decltype(&NVSDK_NGX_D3D11_Init)>(provider,"NVSDK_NGX_D3D11_Init");
+            NVSDK_NGX_FeatureCommonInfo info{};
+            ngxCheck(start(0x1337,runtime.c_str(),device.Get(),&info,NVSDK_NGX_Version_API),"init");
+        }
+        HMODULE m=provider;
         auto caps=get<decltype(&NVSDK_NGX_D3D11_GetCapabilityParameters)>(m,"NVSDK_NGX_D3D11_GetCapabilityParameters");
         auto create=get<decltype(&NVSDK_NGX_D3D11_CreateFeature)>(m,"NVSDK_NGX_D3D11_CreateFeature");
         evaluate=get<decltype(evaluate)>(m,"NVSDK_NGX_D3D11_EvaluateFeature");
         release=get<decltype(release)>(m,"NVSDK_NGX_D3D11_ReleaseFeature");
-        NVSDK_NGX_FeatureCommonInfo info{};
-        ngxCheck(init(0x1337,runtime.c_str(),device.Get(),&info,NVSDK_NGX_Version_API),"init");
         ngxCheck(caps(&parameters),"capabilities");if(!parameters)throw std::runtime_error("null parameters");
         auto p=parameters;
         p->Set(NVSDK_NGX_Parameter_Width,w);p->Set(NVSDK_NGX_Parameter_Height,h);
@@ -195,17 +203,23 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
         c->CSGetShaderResources(0,1,&views[0]);c->CSGetShaderResources(1,1,&views[1]);c->CSGetShaderResources(3,1,&views[2]);
         D3D11_TEXTURE2D_DESC desc[3]{};
         for(int i=0;i<3;++i){
-            if(!views[i])throw std::runtime_error("missing target SRV");
+            if(!views[i])throw FrameUnavailable("missing target SRV");
             ComPtr<ID3D11Resource> r;views[i]->GetResource(&r);ComPtr<ID3D11Texture2D> t;
             check(r.As(&t),"input texture");t->GetDesc(&desc[i]);
             if(desc[i].SampleDesc.Count!=1||desc[i].ArraySize!=1)throw std::runtime_error("unsupported array/MSAA");
         }
         if(desc[0].Width!=desc[2].Width||desc[1].Width!=desc[2].Width||
-           desc[0].Height!=desc[2].Height||desc[1].Height!=desc[2].Height)throw std::runtime_error("input dimensions mismatch");
+           desc[0].Height!=desc[2].Height||desc[1].Height!=desc[2].Height)throw FrameUnavailable("input dimensions mismatch");
         if(desc[2].Width<64||desc[2].Width>4096||desc[2].Height<64||desc[2].Height>4096)throw std::runtime_error("input size bounds");
         if(!feature)init(c.Get(),desc[2].Width,desc[2].Height,runtime,ow,oh,ldr);
-        if(width!=desc[2].Width||height!=desc[2].Height)throw std::runtime_error("size changed during bounded test");
-        if((ow&&outputWidth!=ow)||(oh&&outputHeight!=oh)||ldr!=ldrInput)throw std::runtime_error("output configuration changed during bounded test");
+        if(width!=desc[2].Width||height!=desc[2].Height)throw FrameUnavailable("render size changed");
+        if(ldr!=ldrInput)throw std::runtime_error("output colour space changed");
+        if((ow&&outputWidth!=ow)||(oh&&outputHeight!=oh)){
+            // The final draw may resize independently of the TAA inputs.
+            // Defer feature teardown to the next stable TAA pass.
+            outputChanged=true;
+            throw FrameUnavailable("output size changed");
+        }
         ComPtr<ID3D11ComputeShader> before; c->CSGetShader(&before,nullptr,nullptr);
 #ifdef HEAT_FG_NO_STATE_SWAP
         ComPtr<ID3D11PixelShader> beforePS;ComPtr<ID3D11VertexShader> beforeVS;
@@ -220,7 +234,7 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
 #ifdef HEAT_DISPLAY_TEST
         // Provisional projection-derived interpretation, bounded visual test.
         // CB0[11..13]/[15..17] contain unjittered/jittered inverse rays.
-        if(!beforeCB||count<32)throw std::runtime_error("no complete TAA constant window");
+        if(!beforeCB||count<32)throw FrameUnavailable("no complete TAA constant window");
         D3D11_BUFFER_DESC cbd{};beforeCB->GetDesc(&cbd);
         if(uint64_t(first)*16+512>cbd.ByteWidth)throw std::runtime_error("TAA constants outside buffer");
         if(!cbReadback){D3D11_BUFFER_DESC rd{};rd.ByteWidth=512;rd.Usage=D3D11_USAGE_STAGING;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -270,13 +284,13 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
         const float predJx=jx(kNow),predJy=jy(kNow);
         unsigned actualW=0,actualH=0;memcpy(&actualW,v,4);memcpy(&actualH,v+1,4);
         if(actualW!=width||actualH!=height)
-            throw std::runtime_error("unrecognized TAA projection layout");
+            throw FrameUnavailable("TAA constants size mismatch");
         const auto projection=HeatProjection::decode(v,width,height);
         jitterX=projection.jitterX;jitterY=projection.jitterY;verticalFov=projection.verticalFov;
         if(predicted){jitterX=predJx;jitterY=predJy;}
         nearPlane=projection.nearPlane;farPlane=projection.farPlane;
         frameMs=std::clamp(v[90]*1000,1.0f,200.0f);
-        reset=(frames==0||v[95]>.5f)?1:0;
+        reset=(passIndex==1||v[95]>.5f)?1:0;
         if(reset)accumulatedExposure=1;
         else if(std::isfinite(v[96])&&v[96]>.1f&&v[96]<10)accumulatedExposure*=v[96];
         if(!std::isfinite(accumulatedExposure)||accumulatedExposure<.0001f||accumulatedExposure>10000){reset=1;accumulatedExposure=1;}
@@ -297,8 +311,6 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
             p->Set(NVSDK_NGX_Parameter_MotionVectors,static_cast<ID3D11Resource*>(motion.texture.Get()));
             p->Set(NVSDK_NGX_Parameter_Output,static_cast<ID3D11Resource*>(output.texture.Get()));
             if(ldrInput)p->Set(NVSDK_NGX_Parameter_ExposureTexture,static_cast<ID3D11Resource*>(exposure.texture.Get()));
-            // Deliberate diagnostic reset every evaluation: do not assume jitter
-            // or pre-exposure correctness before separate temporal validation.
             p->Set(NVSDK_NGX_Parameter_Reset,reset);
             p->Set(NVSDK_NGX_Parameter_Jitter_Offset_X,jitterX);p->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y,jitterY);
             p->Set(NVSDK_NGX_Parameter_MV_Scale_X,-.5f*width);p->Set(NVSDK_NGX_Parameter_MV_Scale_Y,.5f*height);
@@ -375,9 +387,11 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
                 for(int j=0;j<8;++j)if(j!=i&&res[j]&&res[j].Get()==res[i].Get())unique=false;
                 if(unique)displaySlot=i;}
             diag<<" chosen=u"<<displaySlot;HeatShadow::lastDisplayDiag()=diag.str();
-            if(displaySlot<0)throw std::runtime_error(diag.str());
+            if(displaySlot<0)throw FrameUnavailable(diag.str());
         }
-        if(!ok(displaySlot))throw std::runtime_error("display slot changed format/size");
+        if(!uav[displaySlot]||td[displaySlot].Width!=width||td[displaySlot].Height!=height)
+            throw FrameUnavailable("display slot missing or resized");
+        if(!ok(displaySlot))throw std::runtime_error("display slot changed format");
         HeatBridge::ContextStateGuard guard(c.Get(),isolated.Get());clearBackendBindings(c.Get());
         c->CSSetShader(vf[displaySlot]==DXGI_FORMAT_R11G11B10_FLOAT?copyBack.Get():copyBack4.Get(),nullptr,0);
         c->CSSetShaderResources(0,1,outputSrv.GetAddressOf());c->CSSetUnorderedAccessViews(0,1,uav[displaySlot].GetAddressOf(),nullptr);
@@ -385,6 +399,23 @@ if(id.x<w&&id.y<h)outputColor[id.xy]=float4(inputColor.Load(int3(id.xy,0)).rgb,1
 #else
         (void)context;return false;
 #endif
+    }
+    void resetHistory(){
+        // Ignore all pre-transition readbacks. The first new pass requests
+        // an NGX history reset and reads current constants synchronously.
+        passIndex=0;haveK=false;kNow=0;accumulatedExposure=1;displaySlot=-1;
+    }
+    void discardSizeResources(ID3D11DeviceContext* context){
+        end(context);
+        if(parameters){
+            auto destroy=get<decltype(&NVSDK_NGX_D3D11_DestroyParameters)>(provider,"NVSDK_NGX_D3D11_DestroyParameters");
+            ngxCheck(destroy(parameters),"destroy resize parameters");
+        }
+        Backend next;
+        next.provider=provider; // NGX is initialized once per device.
+        next.device=device;
+        next.firstTarget=firstTarget; // Do not repeat the startup delay.
+        *this=std::move(next);
     }
     void end(ID3D11DeviceContext* context){
         ContextTransaction transaction(context);

@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1-alt-tab.1",
   "game": {
     "exe": "NeedForSpeedHeat.exe",
     "steamAppId": "1222680",
@@ -24,8 +24,8 @@
     }
   },
   "payload": {
-    "bin\\HeatDlssBridge.asi": "8D4130D04F44619C70986C798EC5BA531339241DEAE65DAD246732741DCA0687",
-    "bin\\HeatDlssBridgeFinal.asi": "D570D6A4377C599F5CF52A1C0DFF75274894A4D03505962F48FC0FF1979BD183"
+    "bin\\HeatDlssBridge.asi": "022D7CDF0B995EA1412989C07AE8E3009C497F74EA9BB9CA90AF177EF316DB27",
+    "bin\\HeatDlssBridgeFinal.asi": "DEC41D23742042F2128D3157718D4DB59731A82CDDFBF8DC18DA3AEF796199E5"
   },
   "optiscalerIni": {
     "common": {

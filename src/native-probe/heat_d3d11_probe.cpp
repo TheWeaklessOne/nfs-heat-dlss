@@ -118,6 +118,71 @@ void writeLog(const std::string& message) {
     if (logFile) { logFile << message << '\n'; logFile.flush(); }
 }
 
+#ifdef HEAT_SHADOW_BACKEND
+// Only touched from matched passes on the immediate render context.
+struct TaaTransition {
+    bool waiting=false;
+    UINT width=0,height=0,consecutive=0;
+} transition;
+
+void pauseTaa(const char* reason) {
+    if(!transition.waiting)writeLog(std::string("TAA_PAUSE ")+reason);
+    transition={true};
+#ifdef HEAT_FINAL_SR
+    HeatFinal::instance().cancelCapture();
+    g_tonemapOut.store(nullptr);
+#endif
+}
+
+bool prepareTaaPass(ID3D11DeviceContext* c) {
+    if(c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)throw std::runtime_error("not immediate context");
+    auto& b=HeatShadow::instance();
+    ComPtr<ID3D11Device> device;
+    c->GetDevice(&device);
+    if(b.device && b.device.Get()!=device.Get())throw std::runtime_error("DLSS device changed");
+    UINT oldW=b.width,oldH=b.height;
+#ifdef HEAT_FINAL_SR
+    auto& final=HeatFinal::instance();
+    final.cancelCapture();
+    g_tonemapOut.store(nullptr);
+    if(final.device && final.device.Get()!=device.Get())throw std::runtime_error("final device changed");
+    if(final.width){oldW=final.width;oldH=final.height;}
+#endif
+    // Frostbite can rebind depth, motion and colour on different passes.
+    // Never allocate or overwrite TAA until all three describe one frame.
+    UINT w=0,h=0;
+    for(UINT slot:{0u,1u,3u}){
+        ComPtr<ID3D11ShaderResourceView> view;
+        c->CSGetShaderResources(slot,1,&view);
+        if(!view){pauseTaa("missing TAA input");return false;}
+        ComPtr<ID3D11Resource> resource;view->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> texture;HeatShadow::check(resource.As(&texture),"TAA input texture");
+        D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+        if(d.ArraySize!=1||d.SampleDesc.Count!=1)throw std::runtime_error("unsupported array/MSAA");
+        if(!slot){w=d.Width;h=d.Height;}
+        if(w<64||h<64||w>4096||h>4096||d.Width!=w||d.Height!=h){
+            pauseTaa("incomplete or unsupported TAA size");return false;
+        }
+    }
+    const bool changed=b.outputChanged || (oldW && (w!=oldW||h!=oldH));
+    if(!transition.waiting){
+        if(!changed)return true;
+        pauseTaa("render size changed");
+    }
+    if(w!=transition.width||h!=transition.height)transition={true,w,h,0};
+    if(++transition.consecutive<3)return false;
+    if(changed){
+        b.discardSizeResources(c);
+#ifdef HEAT_FINAL_SR
+        final=HeatFinal::Bridge{};
+#endif
+    }else b.resetHistory();
+    transition={};
+    writeLog(std::string("TAA_RESUME ")+(changed?"rebuild ":"reset ")+std::to_string(w)+"x"+std::to_string(h));
+    return true;
+}
+#endif
+
 void describeResource(std::ostream& out, const char* label, unsigned slot,
                       ID3D11Resource* resource, DXGI_FORMAT viewFormat) {
     if (!resource) return;
@@ -577,6 +642,7 @@ void STDMETHODCALLTYPE onDraw(ID3D11DeviceContext* c, UINT n, UINT first) {
             reinterpret_cast<DrawFn>(hooks[0].original)(c,n,first);
             try{ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"TM context1");
                 auto res=HeatFinal::instance().afterTonemap(c1.Get(),directory);if(!res.empty()&&res!="SKIP")writeLog(res);}
+            catch(const HeatShadow::FrameUnavailable& e){pauseTaa(e.what());}
             catch(const std::exception& e){HeatShadow::instance().failed=true;writeLog(std::string("TONEMAP_DLSS_FAIL ")+e.what());}
             insideProbe=false;return;}
         if(g_traceStarted.load()&&g_traceLeft.load()>0){
@@ -600,7 +666,8 @@ void STDMETHODCALLTYPE onDraw(ID3D11DeviceContext* c, UINT n, UINT first) {
 #ifdef HEAT_FG_GAME
                 if(HeatShadow::instance().frames%30==0)writeLog(ObserveXeFG::query());
 #endif
-            }catch(const std::exception& e){HeatShadow::instance().failed=true;writeLog(std::string("FINAL_SR_FAIL ")+e.what());}
+            }catch(const HeatShadow::FrameUnavailable& e){pauseTaa(e.what());}
+            catch(const std::exception& e){HeatShadow::instance().failed=true;writeLog(std::string("FINAL_SR_FAIL ")+e.what());}
             insideProbe=false;if(drawn)return;
         }
     }
@@ -681,9 +748,7 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
     constexpr unsigned backendFrames=3;
 #endif
     if(isReady.load()&&!stopping.load()&&!insideProbe&&!backend.failed&&backend.frames<backendFrames
-#ifdef HEAT_FG_GAME
        &&!backendStopRequested.load()
-#endif
 #if defined(HEAT_CAPTURE_ACTUAL_SCENE) && !defined(HEAT_ENABLE_ACTUAL_CAPTURE_BACKEND)
        &&false
 #endif
@@ -708,13 +773,16 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
 #else
                 const wchar_t* runtimeName=L"runtime";
 #endif
+                if(prepareTaaPass(c)){
 #ifdef HEAT_FINAL_SR
-                ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"SR capture context1");
-                if(g_showDlss.load()){HeatFinal::instance().capture(c1.Get());displayThisPass=true;}
+                    ComPtr<ID3D11DeviceContext1> c1;HeatShadow::check(c->QueryInterface(IID_PPV_ARGS(&c1)),"SR capture context1");
+                    if(g_showDlss.load()){HeatFinal::instance().capture(c1.Get());displayThisPass=true;}
 #else
-                (void)runtimeName;auto result=backend.run(c,directory);if(!result.empty())writeLog(result);displayThisPass=true;
+                    (void)runtimeName;auto result=backend.run(c,directory);if(!result.empty())writeLog(result);displayThisPass=true;
 #endif
+                }
             }
+            catch(const HeatShadow::FrameUnavailable& e){pauseTaa(e.what());}
             catch(const std::exception& e){backend.failed=true;writeLog(std::string("SHADOW_FAIL ")+e.what());}
             catch(...){backend.failed=true;writeLog("SHADOW_FAIL unknown C++ exception");}
             insideProbe=false;
@@ -735,6 +803,9 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
       if(displayThisPass&&(pollCounter++%30)==0){static bool lastFile=false;const bool off=GetFileAttributesW((directory+L"HeatDlssBridge.off").c_str())!=INVALID_FILE_ATTRIBUTES;
         if(off!=lastFile){lastFile=off;showDlss=!off;writeLog(std::string("AB_TOGGLE file showDlss=")+(showDlss?"1":"0"));}}
       g_showDlss.store(showDlss); }
+#ifdef HEAT_FINAL_SR
+    if(displayThisPass&&!showDlss)HeatFinal::instance().cancelCapture();
+#endif
     if(displayThisPass&&showDlss&&!insideProbe){insideProbe=true;
         try{
 #ifdef HEAT_FINAL_SR
@@ -743,6 +814,7 @@ void STDMETHODCALLTYPE onDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z
             if(backend.display(c)&&(backend.replacements==1||backend.replacements%600==0))writeLog("DISPLAY_REPLACED count="+std::to_string(backend.replacements)+" "+HeatShadow::lastDisplayDiag());
 #endif
         }
+        catch(const HeatShadow::FrameUnavailable& e){pauseTaa(e.what());}
         catch(const std::exception& e){backend.failed=true;writeLog(std::string("DISPLAY_FAIL ")+e.what());}
         insideProbe=false;
     }
